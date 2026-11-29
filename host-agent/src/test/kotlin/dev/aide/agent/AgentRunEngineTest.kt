@@ -45,6 +45,7 @@ class AgentRunEngineTest {
     private val runs = FakeRunRepository()
     private val tasks = FakeTaskRepository()
     private val sink = RecordingEventSink(runs, tasks)
+    private val packets = FakeChangePackets()
 
     /**
      * Инструменты шага: проверки этого класса их не зовут — состояния прогона
@@ -55,7 +56,7 @@ class AgentRunEngineTest {
 
     private fun engine(plan: List<PlanStep> = plan("шаг"), llm: LlmClient = textModel()): AgentRunEngine =
         AgentRunEngine(
-            ports = RunPorts(runs, tasks, sink, noPackets),
+            ports = RunPorts(runs, tasks, sink, packets),
             models = fixedModel(llm),
             planner = RunPlanner { _, _, _ -> plan },
             tools = tools,
@@ -79,6 +80,16 @@ class AgentRunEngineTest {
         assertNotNull(run.finishedAt)
         assertTrue(run.plan.all { it.status == StepStatus.DONE }, "все шаги обязаны быть выполнены")
         assertEquals(TaskStatus.REVIEW, tasks.load(run.taskId)?.status)
+
+        assertEquals(1, packets.calls.size, "порт пакетов обязан быть вызван ровно один раз")
+        val (calledTask, calledRun) = packets.calls.single()
+        assertEquals(run.taskId, calledTask.id, "порт вызван с той же задачей")
+        assertEquals(run.id, calledRun.id, "порт вызван с тем же прогоном")
+        assertEquals(
+            listOf(TaskStatus.QUEUED, TaskStatus.RUNNING, TaskStatus.REVIEW),
+            sink.taskStates,
+            "REVIEW приходит после вызова порта пакетов",
+        )
     }
 
     @Test

@@ -15,7 +15,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * «сервер → обработчик → движок → сервер», который не собирается ни в Koin,
  * ни просто глазами.
  */
-class ClientSessions {
+open class ClientSessions {
 
     private val sessions: MutableSet<ClientSession> = ConcurrentHashMap.newKeySet()
 
@@ -35,7 +35,7 @@ class ClientSessions {
      * Ошибка или зависшая отправка отдельной сессии не мешает остальным и не роняет
      * сервер: у каждой сессии свой таймаут, закрывшаяся сессия просто пропускается.
      */
-    suspend fun broadcast(event: HostEvent) {
+    open suspend fun broadcast(event: HostEvent) {
         val encoded = ProtocolCodec.encode(HostMessage.Event(event))
         sessions.forEach { session ->
             withTimeoutOrNull(BROADCAST_TIMEOUT_MILLIS) { runCatching { session.deliver(encoded) } }

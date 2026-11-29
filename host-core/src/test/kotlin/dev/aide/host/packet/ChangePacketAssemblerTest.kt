@@ -12,6 +12,7 @@ import dev.aide.domain.Hunk
 import dev.aide.domain.HunkId
 import dev.aide.domain.HunkKind
 import dev.aide.domain.HunkLine
+import dev.aide.domain.LintFinding
 import dev.aide.domain.LineKind
 import dev.aide.domain.PacketId
 import dev.aide.domain.PacketStatus
@@ -24,11 +25,14 @@ import dev.aide.domain.SnapshotRef
 import dev.aide.domain.Task
 import dev.aide.domain.TaskId
 import dev.aide.domain.TaskStatus
+import dev.aide.domain.TestFailure
+import dev.aide.domain.TestReport
 import dev.aide.domain.TestState
 import dev.aide.domain.TestStatus
 import dev.aide.domain.ToolCallId
 import dev.aide.domain.addedLines
 import dev.aide.domain.removedLines
+import dev.aide.protocol.HostEvent
 import dev.aide.host.git.GitCliFixture
 import dev.aide.host.git.JGitRepository
 import dev.aide.host.server.ClientSessions
@@ -173,6 +177,218 @@ class ChangePacketAssemblerTest {
         assertTrue(packet.files.any { it.path == "src/Proposal.kt" })
     }
 
+    @Test
+    fun `две ревизии одной задачи сохраняются независимо`() = runBlocking {
+        val (root, baseCommit, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        val assembler = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock())
+
+        val first = assembler.publish(task, run)
+        assertEquals(1, first.revision)
+
+        // Вторая доработка: ещё один коммит в той же ветке.
+        root.resolve("src/Login.kt").writeText("fun login(token: String, scope: String) = Unit\n")
+        GitCliFixture.run(listOf("git", "add", "src/Login.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "вторая правка"), root)
+
+        val second = assembler.publish(task, run)
+
+        assertEquals(2, second.revision)
+        assertEquals(first.id, second.id)
+        assertEquals(baseCommit, second.baseCommit, "baseCommit — merge-base, не сдвинулся")
+        assertTrue(second.headCommit != first.headCommit, "headCommit изменился")
+
+        val storedFirst = store.packets.load(first.id, 1)
+        assertNotNull(storedFirst)
+        assertEquals(1, storedFirst.revision)
+        assertEquals(first.headCommit, storedFirst.headCommit, "ревизия 1 осталась неизменной")
+    }
+
+    @Test
+    fun `diff и предложение одного пути объединяются с суммарными плюс-минус и максимальным риском`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        store.runs.save(run)
+
+        // diff: src/Login.kt поменялся (1 удалена, 1 добавлена).
+        // proposal: тот же путь, добавляет ещё одну строку (0 удалено, 1 добавлено), риск HIGH.
+        store.proposals.save(
+            ChangeProposal(
+                id = ProposalId("cp-1"),
+                runId = run.id,
+                callId = ToolCallId("tc-1"),
+                tool = "write_file",
+                files = listOf(
+                    FileChange(
+                        path = "src/Login.kt",
+                        changeKind = FileChangeKind.MODIFIED,
+                        hunks = listOf(
+                            Hunk(
+                                id = HunkId("h-prop"),
+                                filePath = "src/Login.kt",
+                                startLine = 2,
+                                kind = HunkKind.ADD,
+                                risk = RiskLevel.RISKY,
+                                lines = listOf(
+                                    HunkLine(
+                                        kind = LineKind.ADDED,
+                                        oldNumber = null,
+                                        newNumber = 2,
+                                        text = "// proposal",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        addedLines = 1,
+                        removedLines = 0,
+                    ),
+                ),
+                risk = RiskLevel.RISKY,
+                createdAt = Instant.fromEpochMilliseconds(1_758_535_200_000),
+            ),
+        )
+
+        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock()).publish(task, run)
+
+        assertEquals(1, packet.files.size, "diff и proposal одного пути объединены в один FileChange")
+        val file = packet.files.single()
+        assertEquals("src/Login.kt", file.path)
+        assertEquals(2, file.addedLines, "1 добавлена diff + 1 proposal")
+        assertEquals(1, file.removedLines, "1 удалена diff")
+        assertEquals(2, file.hunks.size, "hunk'и обоих источников присутствуют")
+        assertEquals("src/Login.kt:1-1#1", file.hunks[0].id.value, "первый hunk получает суффикс #1")
+        assertEquals("h-prop#2", file.hunks[1].id.value, "второй hunk получает суффикс #2")
+        assertEquals(RiskLevel.RISKY, packet.risk, "максимальный риск из diff NORMAL и proposal RISKY")
+    }
+
+    @Test
+    fun `TestStatus пакета берётся из run testReport`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(
+            task.id,
+            testReport = TestReport(
+                state = TestState.RED,
+                failures = listOf(TestFailure(name = "com.example.LoginTest.shouldLogin")),
+                lintFindings = listOf(
+                    LintFinding(file = "src/Login.kt", line = 3, rule = "UnusedImport", message = "import"),
+                ),
+            ),
+        )
+
+        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock()).publish(task, run)
+
+        assertEquals(TestState.RED, packet.tests.state)
+        assertEquals(listOf("com.example.LoginTest.shouldLogin"), packet.tests.failed)
+        assertEquals(1, packet.tests.lintFindings)
+    }
+
+    @Test
+    fun `после сборки рассылается событие ChangePacketRecorded`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        val recording = RecordingClientSessions()
+
+        val packet = ChangePacketAssembler(workspaces, store, recording, clock = fixedClock()).publish(task, run)
+
+        val event = recording.events.filterIsInstance<HostEvent.ChangePacketRecorded>().singleOrNull()
+        assertNotNull(event, "событие ChangePacketRecorded должно быть разослано")
+        assertEquals(packet.id, event.packet.id)
+        assertEquals(packet.revision, event.packet.revision)
+    }
+
+    @Test
+    fun `при merge предложения и rename previousPath берётся из rename`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepoWithCleanRename()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        store.runs.save(run)
+
+        // proposal по новому пути без previousPath
+        store.proposals.save(
+            ChangeProposal(
+                id = ProposalId("cp-1"),
+                runId = run.id,
+                callId = ToolCallId("tc-1"),
+                tool = "write_file",
+                files = listOf(
+                    FileChange(
+                        path = "src/Renamed.kt",
+                        changeKind = FileChangeKind.MODIFIED,
+                        hunks = listOf(
+                            Hunk(
+                                id = HunkId("h-prop"),
+                                filePath = "src/Renamed.kt",
+                                startLine = 2,
+                                kind = HunkKind.ADD,
+                                risk = RiskLevel.NORMAL,
+                                lines = listOf(
+                                    HunkLine(
+                                        kind = LineKind.ADDED,
+                                        oldNumber = null,
+                                        newNumber = 2,
+                                        text = "// proposal",
+                                    ),
+                                ),
+                            ),
+                        ),
+                        addedLines = 1,
+                        removedLines = 0,
+                    ),
+                ),
+                risk = RiskLevel.NORMAL,
+                createdAt = Instant.fromEpochMilliseconds(1_758_535_200_000),
+            ),
+        )
+
+        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock()).publish(task, run)
+
+        val file = packet.files.single { it.path == "src/Renamed.kt" }
+        assertEquals("src/Login.kt", file.previousPath, "previousPath берётся из rename, а не из proposal")
+    }
+
+    @Test
+    fun `точные поля пакета заполнены из задачи и прогона`() = runBlocking {
+        val (root, baseCommit, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        val clock = Instant.fromEpochMilliseconds(1_758_535_200_000)
+
+        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = { clock }).publish(task, run)
+
+        assertEquals(PacketId(task.id.value), packet.id)
+        assertEquals(1, packet.revision)
+        assertEquals(task.id, packet.taskId)
+        assertEquals(task.title, packet.title)
+        assertEquals("первый шаг", packet.summary)
+        assertEquals(task.branch, packet.branch)
+        assertEquals(baseCommit, packet.baseCommit)
+        assertTrue(packet.headCommit?.isNotEmpty() == true)
+        assertEquals(run.snapshots.firstOrNull(), packet.snapshotRef)
+        assertEquals(ChangeSource.AGENT, packet.source)
+        assertEquals(PacketStatus.AWAITING_REVIEW, packet.status)
+        assertEquals(clock, packet.createdAt)
+    }
+
+    private class RecordingClientSessions : ClientSessions() {
+        val events = mutableListOf<HostEvent>()
+        override suspend fun broadcast(event: HostEvent) {
+            events += event
+            super.broadcast(event)
+        }
+    }
+
+    private fun fixedClock(): () -> Instant = { Instant.fromEpochMilliseconds(1_758_535_200_000) }
+
     private fun prepareRepo(): Triple<Path, String, String> {
         val root = repo.root
         GitCliFixture.createRepo(root)
@@ -182,6 +398,17 @@ class ChangePacketAssemblerTest {
         root.resolve("src/Login.kt").writeText("fun login(token: String) = Unit\n")
         GitCliFixture.run(listOf("git", "add", "src/Login.kt"), root)
         GitCliFixture.run(listOf("git", "commit", "-m", "правка"), root)
+        return Triple(root, baseCommit, taskBranch)
+    }
+
+    private fun prepareRepoWithCleanRename(): Triple<Path, String, String> {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        val baseCommit = GitCliFixture.headHash(root)
+        val taskBranch = "ai/task"
+        GitCliFixture.run(listOf("git", "checkout", "-b", taskBranch), root)
+        GitCliFixture.run(listOf("git", "mv", "src/Login.kt", "src/Renamed.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "переименование"), root)
         return Triple(root, baseCommit, taskBranch)
     }
 
@@ -209,7 +436,10 @@ class ChangePacketAssemblerTest {
         createdAt = Instant.fromEpochMilliseconds(1_758_535_200_000),
     )
 
-    private fun run(taskId: TaskId): AgentRun = AgentRun(
+    private fun run(
+        taskId: TaskId,
+        testReport: TestReport? = null,
+    ): AgentRun = AgentRun(
         id = RunId("r-1"),
         taskId = taskId,
         state = RunState.FINISHED,
@@ -220,5 +450,6 @@ class ChangePacketAssemblerTest {
         finishedAt = Instant.fromEpochMilliseconds(1_758_535_206_000),
         elapsedMillis = 60000,
         cost = Cost(amountMicros = 0, known = true),
+        testReport = testReport,
     )
 }

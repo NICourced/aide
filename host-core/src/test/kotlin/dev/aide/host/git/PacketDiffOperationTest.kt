@@ -2,11 +2,15 @@ package dev.aide.host.git
 
 import dev.aide.host.diff.TextDiffInput
 import dev.aide.host.workspace.TempRepoFixture
+import dev.aide.protocol.ProtocolError
 import java.nio.file.Files
+import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
@@ -90,6 +94,149 @@ class PacketDiffOperationTest {
             val lines = it.changeSets.readContext(masterHead, "src/Login.kt", startLine = 10, lineCount = 5)
 
             assertTrue(lines.isEmpty())
+        }
+    }
+
+    @Test
+    fun `read отклоняет файл с невалидным UTF-8`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        GitCliFixture.run(listOf("git", "checkout", "-b", "ai/task"), root)
+        root.resolve("bad.txt").writeBytes(byteArrayOf(0xFF.toByte()))
+        GitCliFixture.run(listOf("git", "add", "bad.txt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "невалидный UTF-8"), root)
+
+        JGitRepository.open(root).use {
+            val error = assertFailsWith<GitAccessException> {
+                it.changeSets.read("master", "ai/task")
+            }
+            assertIs<ProtocolError.Internal>(error.error)
+            assertEquals("файл не в UTF-8", (error.error as ProtocolError.Internal).message)
+        }
+    }
+
+    @Test
+    fun `read включает добавленный файл`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        GitCliFixture.run(listOf("git", "checkout", "-b", "ai/task"), root)
+        root.resolve("src/Added.kt").writeText("class Added\n")
+        GitCliFixture.run(listOf("git", "add", "src/Added.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "добавление"), root)
+
+        JGitRepository.open(root).use {
+            val changeSet = it.changeSets.read("master", "ai/task")
+
+            val input = changeSet.files.single { file -> file.newPath == "src/Added.kt" }
+            assertEquals(null, input.oldText)
+            assertEquals("class Added\n", input.newText)
+        }
+    }
+
+    @Test
+    fun `read включает удалённый файл`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        GitCliFixture.run(listOf("git", "checkout", "-b", "ai/task"), root)
+        GitCliFixture.run(listOf("git", "rm", "-f", "src/Login.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "удаление"), root)
+
+        JGitRepository.open(root).use {
+            val changeSet = it.changeSets.read("master", "ai/task")
+
+            val input = changeSet.files.single { file -> file.newPath == "src/Login.kt" }
+            assertEquals("fun login() = Unit\n", input.oldText)
+            assertEquals(null, input.newText)
+        }
+    }
+
+    @Test
+    fun `read отклоняет бинарный файл`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        GitCliFixture.run(listOf("git", "checkout", "-b", "ai/task"), root)
+        root.resolve("logo.bin").writeBytes(byteArrayOf(0x89.toByte(), 0x50.toByte(), 0x4E.toByte(), 0x00, 0x00, 0x0A))
+        GitCliFixture.run(listOf("git", "add", "logo.bin"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "бинарный файл"), root)
+
+        JGitRepository.open(root).use {
+            val error = assertFailsWith<GitAccessException> {
+                it.changeSets.read("master", "ai/task")
+            }
+            assertIs<ProtocolError.Internal>(error.error)
+            assertEquals("бинарные файлы в пакете не поддерживаются", (error.error as ProtocolError.Internal).message)
+        }
+    }
+
+    @Test
+    fun `read отклоняет файл больше лимита`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        GitCliFixture.run(listOf("git", "checkout", "-b", "ai/task"), root)
+        root.resolve("huge.txt").writeText("x".repeat(512 * 1024 + 1))
+        GitCliFixture.run(listOf("git", "add", "huge.txt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "большой файл"), root)
+
+        JGitRepository.open(root).use {
+            val error = assertFailsWith<GitAccessException> {
+                it.changeSets.read("master", "ai/task")
+            }
+            assertIs<ProtocolError.Internal>(error.error)
+            assertTrue((error.error as ProtocolError.Internal).message.startsWith("файл превышает лимит"))
+        }
+    }
+
+    @Test
+    fun `readContext отклоняет невалидный диапазон`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        val masterHead = GitCliFixture.headHash(root)
+
+        JGitRepository.open(root).use {
+            assertFailsWith<GitAccessException> {
+                it.changeSets.readContext(masterHead, "src/Login.kt", startLine = 0, lineCount = 1)
+            }
+            assertFailsWith<GitAccessException> {
+                it.changeSets.readContext(masterHead, "src/Login.kt", startLine = 1, lineCount = 201)
+            }
+        }
+    }
+
+    @Test
+    fun `readContext отклоняет файл с невалидным UTF-8`() {
+        val root = repo.root
+        GitCliFixture.createRepo(root)
+        root.resolve("bad.txt").writeBytes(byteArrayOf(0xFF.toByte()))
+        GitCliFixture.run(listOf("git", "add", "bad.txt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "невалидный UTF-8"), root)
+        val head = GitCliFixture.headHash(root)
+
+        JGitRepository.open(root).use {
+            val error = assertFailsWith<GitAccessException> {
+                it.changeSets.readContext(head, "bad.txt", startLine = 1, lineCount = 1)
+            }
+            assertIs<ProtocolError.Internal>(error.error)
+            assertEquals("файл не в UTF-8", (error.error as ProtocolError.Internal).message)
+        }
+    }
+
+    @Test
+    fun `read игнорирует изменение mode без изменения содержимого`() {
+        val root = repo.root
+        GitCliFixture.createEmptyRepo(root)
+        root.resolve("src/Login.kt").writeText("fun login() = Unit\n")
+        GitCliFixture.run(listOf("git", "add", "src/Login.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "исходный файл"), root)
+
+        GitCliFixture.run(listOf("git", "checkout", "-b", "ai/task"), root)
+        root.resolve("src/Login.kt").toFile().setExecutable(true)
+        GitCliFixture.run(listOf("git", "add", "src/Login.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "изменение прав"), root)
+
+        JGitRepository.open(root).use {
+            val changeSet = it.changeSets.read("master", "ai/task")
+
+            assertEquals(0, changeSet.files.size, "mode-change без изменения содержимого не попадает в пакет")
         }
     }
 }

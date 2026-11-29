@@ -323,7 +323,7 @@ enum class RestoreRefusal {
 }
 
 /** Ошибка доступа к репозиторию, несущая типизированную причину. */
-class GitAccessException(val error: ProtocolError) : Exception(error.toString())
+class GitAccessException(val error: ProtocolError, cause: Throwable? = null) : Exception(error.toString(), cause)
 
 /**
  * Как репозиторий обеспечил ветку задачи (T-1.18).

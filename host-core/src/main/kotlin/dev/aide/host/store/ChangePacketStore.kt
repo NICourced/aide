@@ -28,6 +28,31 @@ class ChangePacketStore internal constructor(private val database: HostDatabase)
         )
     }
 
+    /**
+     * Атомарно сохраняет следующую ревизию пакета.
+     *
+     * Ревизия вычисляется внутри SQLite-транзакции как `max(revision) + 1`, а метод
+     * синхронизирован на хранилище, поэтому параллельные вызовы не могут получить
+     * одинаковый номер и перезатереть запись.
+     */
+    @Synchronized
+    fun saveNewRevision(packet: ChangePacket): ChangePacket =
+        database.changePacketQueries.transactionWithResult {
+            val revision = database.changePacketQueries.latestRevision(packet.id.value).executeAsOne().toInt() + 1
+            val saved = packet.copy(revision = revision)
+            database.changePacketQueries.insert(
+                id = saved.id.value,
+                revision = saved.revision.toLong(),
+                task_id = saved.taskId.value,
+                status = saved.status.name,
+                risk = saved.risk.name,
+                branch = saved.branch,
+                created_at = saved.createdAt.toEpochMilliseconds(),
+                payload = StoreCodec.encode(ChangePacket.serializer(), saved),
+            )
+            saved
+        }
+
     /** Читает конкретную ревизию пакета; null, если такой пары нет. */
     fun load(id: PacketId, revision: Int): ChangePacket? =
         database.changePacketQueries.byIdRevision(id.value, revision.toLong())

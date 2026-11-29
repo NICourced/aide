@@ -13,6 +13,7 @@ import dev.aide.agent.ports.RunPorts
 import dev.aide.agent.ports.Snapshots
 import dev.aide.agent.ports.TaskBranches
 import dev.aide.agent.ports.WorkStash
+import dev.aide.agent.ports.ChangePackets
 import dev.aide.agent.ports.WorkspaceRestore
 import dev.aide.agent.provider.SecretStore
 import dev.aide.agent.tools.StepTools
@@ -176,19 +177,22 @@ object HostApp {
         single<StepCommits> { StepCommitGuard(workspaces = get()) }
         single { StashRecovery(stashes = get(), store = get(), events = ServerRunEventSink(get())) }
         single { stepToolsOf(get(), get(), get(), WorkspaceToolContext(get()), StepToolPorts(get(), get())) }
+        single<ChangePackets> {
+            ChangePacketAssembler(
+                workspaces = get(),
+                store = get<HostStore>(),
+                sessions = get(),
+                clock = Clock.System::now,
+                diffEngine = LineDiffEngine(),
+            )
+        }
         single {
             AgentRunEngine(
                 ports = RunPorts(
                     runs = StoreRunRepository(get<HostStore>().runs),
                     tasks = StoreTaskRepository(get<HostStore>().tasks),
                     events = ServerRunEventSink(get()),
-                    packets = ChangePacketAssembler(
-                        workspaces = get(),
-                        store = get<HostStore>(),
-                        sessions = get(),
-                        clock = Clock.System::now,
-                        diffEngine = LineDiffEngine(),
-                    ),
+                    packets = get<ChangePackets>(),
                 ),
                 models = models,
                 planner = planner,

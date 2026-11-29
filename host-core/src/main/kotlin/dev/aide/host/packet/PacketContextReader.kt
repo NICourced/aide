@@ -33,15 +33,27 @@ class PacketContextReader(
         val packet = store.packets.load(packetId, revision)
             ?: throw WorkspaceAccessException(ProtocolError.NotFound("пакет ${packetId.value}:$revision"))
         val commit = resolveCommit(packet, source)
+        val resolvedPath = resolvePath(packet, source, path)
         val opened = workspaces.current()
             ?: throw WorkspaceAccessException(ProtocolError.NotFound("нет открытого воркспейса"))
-        val lines = opened.git.changeSets.readContext(commit, path, startLine, lineCount)
+        val lines = opened.git.changeSets.readContext(commit, resolvedPath, startLine, lineCount)
         return DiffContextPayload(
             workspaceId = opened.workspace.id,
             path = path,
             startLine = startLine,
             lines = lines,
         )
+    }
+
+    private fun resolvePath(packet: ChangePacket, source: DiffContextSource, requestedPath: String): String {
+        val change = packet.files.firstOrNull {
+            it.path == requestedPath || it.previousPath == requestedPath
+        } ?: throw WorkspaceAccessException(ProtocolError.NotFound("файл $requestedPath не входит в пакет"))
+        return when (source) {
+            DiffContextSource.PACKET_OLD -> change.previousPath ?: change.path
+            DiffContextSource.PACKET_NEW -> change.path
+            DiffContextSource.WORKSPACE -> error("WORKSPACE обрабатывается WorkspaceFileSystem")
+        }
     }
 
     private fun resolveCommit(packet: ChangePacket, source: DiffContextSource): String {

@@ -17,8 +17,13 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
 
 class HostStoreTest {
@@ -270,5 +275,33 @@ class HostStoreTest {
         store.packets.save(other)
 
         assertEquals(listOf(StoreFixtures.packet, other), store.packets.all())
+    }
+
+    @Test
+    fun `saveNewRevision назначает последовательные ревизии`() {
+        val first = store.packets.saveNewRevision(StoreFixtures.packet)
+        val second = store.packets.saveNewRevision(StoreFixtures.packet)
+
+        assertEquals(1, first.revision)
+        assertEquals(2, second.revision)
+        assertEquals(2, store.packets.latestRevision(StoreFixtures.packet.id))
+        assertEquals(first, store.packets.load(first.id, first.revision))
+        assertEquals(second, store.packets.load(second.id, second.revision))
+    }
+
+    @Test
+    fun `параллельные saveNewRevision не получают одинаковую ревизию`() = runBlocking {
+        val count = 50
+        val saved = (1..count)
+            .map { async(Dispatchers.Default) { store.packets.saveNewRevision(StoreFixtures.packet) } }
+            .awaitAll()
+
+        val revisions = saved.map { it.revision }
+        assertEquals(count, revisions.toSet().size, "все ревизии уникальны")
+        assertEquals(count.toLong(), store.packets.count())
+        assertEquals(count, store.packets.latestRevision(StoreFixtures.packet.id))
+        revisions.forEach { revision ->
+            assertNotNull(store.packets.load(StoreFixtures.packet.id, revision), "ревизия $revision сохранена")
+        }
     }
 }

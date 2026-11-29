@@ -151,7 +151,7 @@ class MigrationTest {
     }
 
     @Test
-    fun `миграция с версии 4 на версию 5 добавляет таблицу пакетов`() {
+    fun `миграция с версии 4 на версию 5 добавляет таблицу пакетов и сохраняет предложения`() {
         val driver = JdbcSqliteDriver(JdbcSqliteDriver.IN_MEMORY)
 
         // 1. База после третьей миграции — состояние версии 4.
@@ -164,11 +164,27 @@ class MigrationTest {
             "до миграции таблицы пакетов быть не должно",
         )
 
-        // 2. Миграция до версии 5.
+        // 2. Запись из версии 4 должна пережить миграцию.
+        val before = HostDatabase(driver)
+        before.changeProposalQueries.insert(
+            id = "cp-legacy",
+            run_id = "r-1",
+            call_id = "tc-1",
+            tool = "write_file",
+            risk = "NORMAL",
+            created_at = 1_758_535_200_000,
+            payload = byteArrayOf(9, 8, 7),
+        )
+
+        // 3. Миграция до версии 5.
         HostDatabase.Schema.migrate(driver, 4, 5, *arrayOf<AfterVersion>())
 
-        // 3. Появилась таблица с нужными индексами.
+        // 4. Предложение на месте, появилась таблица пакетов с нужными индексами.
         val database = HostDatabase(driver)
+        val proposal = database.changeProposalQueries.byId("cp-legacy").executeAsOne()
+        assertEquals("r-1", proposal.run_id)
+        assertEquals(3, proposal.payload.size)
+
         database.changePacketQueries.insert(
             id = "p-1",
             revision = 1,

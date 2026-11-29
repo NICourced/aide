@@ -64,7 +64,7 @@ class ChangePacketAssembler(
         val tests = packetTests(run)
         val packet = ChangePacket(
             id = PacketId(task.id.value),
-            revision = store.packets.latestRevision(PacketId(task.id.value)) + 1,
+            revision = 0,
             taskId = task.id,
             title = task.title,
             summary = run.plan.joinToString("; ") { it.summary },
@@ -79,9 +79,9 @@ class ChangePacketAssembler(
             snapshotRef = run.snapshots.firstOrNull(),
             createdAt = clock(),
         )
-        store.packets.save(packet)
-        sessions.broadcast(HostEvent.ChangePacketRecorded(packet))
-        return packet
+        val saved = store.packets.saveNewRevision(packet)
+        sessions.broadcast(HostEvent.ChangePacketRecorded(saved))
+        return saved
     }
 
     private fun mergeFiles(diffFiles: List<FileChange>, proposals: List<ChangeProposal>): List<FileChange> {
@@ -93,11 +93,8 @@ class ChangePacketAssembler(
 
     private fun mergeFileChanges(changes: List<FileChange>): FileChange {
         val path = changes.last().path
-        val hunks = changes.flatMapIndexed { fileIndex, fileChange ->
-            fileChange.hunks.mapIndexed { hunkIndex, hunk ->
-                hunk.withId(HunkId("${hunk.id.value}#${fileIndex + 1}.${hunkIndex + 1}"))
-            }
-        }
+        val hunks = changes.flatMap { it.hunks }
+            .mapIndexed { index, hunk -> hunk.withId(HunkId("${hunk.id.value}#${index + 1}")) }
         return FileChange(
             path = path,
             changeKind = changes.last().changeKind,
@@ -105,7 +102,7 @@ class ChangePacketAssembler(
             contextGaps = emptyList(),
             addedLines = changes.sumOf { it.addedLines },
             removedLines = changes.sumOf { it.removedLines },
-            previousPath = changes.first().previousPath,
+            previousPath = changes.firstNotNullOfOrNull { it.previousPath },
         )
     }
 

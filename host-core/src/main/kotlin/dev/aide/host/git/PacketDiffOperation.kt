@@ -6,6 +6,10 @@ import dev.aide.protocol.ProtocolError
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CodingErrorAction
 import org.eclipse.jgit.diff.DiffEntry
 import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.lib.Constants
@@ -97,6 +101,10 @@ class PacketDiffOperation(private val repository: Repository) : ChangeSetReposit
             formatter.setDetectRenames(true)
             formatter.scan(baseTree, headTree)
                 .filterNot { entry -> entry.changeType == DiffEntry.ChangeType.COPY }
+                .filterNot { entry ->
+                    entry.changeType == DiffEntry.ChangeType.MODIFY &&
+                        entry.oldId.toObjectId() == entry.newId.toObjectId()
+                }
         }
     }
 
@@ -127,38 +135,51 @@ private class BlobReader(private val repository: Repository) {
     fun lines(blobId: ObjectId, startLine: Int, lineCount: Int): List<ContextLinePayload> {
         val loader = openBlob(blobId) ?: return emptyList()
         return loader.openStream().use { stream ->
-            BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { reader ->
-                var number = 1
-                while (number < startLine && reader.readLine() != null) {
-                    number += 1
-                }
-                val lines = mutableListOf<ContextLinePayload>()
-                while (lines.size < lineCount) {
-                    val text = reader.readLine() ?: break
-                    lines += ContextLinePayload(number, text)
-                    number += 1
-                }
-                lines
+            BufferedReader(InputStreamReader(stream, utf8Decoder())).use { reader ->
+                readLines(reader, startLine, lineCount)
             }
         }
     }
+
+    private fun readLines(reader: BufferedReader, startLine: Int, lineCount: Int): List<ContextLinePayload> =
+        try {
+            var number = 1
+            while (number < startLine && reader.readLine() != null) {
+                number += 1
+            }
+            val lines = mutableListOf<ContextLinePayload>()
+            while (lines.size < lineCount) {
+                val text = reader.readLine() ?: break
+                lines += ContextLinePayload(number, text)
+                number += 1
+            }
+            lines
+        } catch (error: CharacterCodingException) {
+            throw GitAccessException(ProtocolError.Internal("файл не в UTF-8", error.message), error)
+        }
 
     private fun readText(loader: ObjectLoader): String {
         val bytes = loader.cachedBytes
         if (bytes.contains(0)) {
             throw GitAccessException(ProtocolError.Internal("бинарные файлы в пакете не поддерживаются", null))
         }
-        return decodeUtf8(bytes)
-            ?: throw GitAccessException(ProtocolError.Internal("файл не в UTF-8", null))
+        return try {
+            decodeUtf8(bytes)
+        } catch (error: CharacterCodingException) {
+            throw GitAccessException(ProtocolError.Internal("файл не в UTF-8", error.message), error)
+        }
     }
 
     private fun openBlob(id: ObjectId): ObjectLoader? = runCatching {
         repository.open(id, Constants.OBJ_BLOB)
     }.getOrNull()
 
-    private fun decodeUtf8(bytes: ByteArray): String? = runCatching {
-        String(bytes, Charsets.UTF_8)
-    }.getOrNull()
+    private fun decodeUtf8(bytes: ByteArray): String =
+        utf8Decoder().decode(ByteBuffer.wrap(bytes)).toString()
+
+    private fun utf8Decoder(): CharsetDecoder = Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
 
     private companion object {
         private const val MAX_BLOB_BYTES: Long = 512 * 1024L
