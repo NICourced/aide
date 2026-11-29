@@ -4,7 +4,7 @@ import aide.build.VerifyModuleBoundariesTask
 // осознанно: локальный режим (§ 3.3) разрешает ему держать встроенный хост,
 // и ребро `platform-desktop` → `host-core` — не нарушение.
 val guardedModules = setOf(
-    "domain", "protocol", "client-state", "client-ui", "host-core", "host-agent", "host-tools",
+    "domain", "protocol", "client-state", "client-ui", "host-core", "host-agent", "host-tools", "test-fixtures",
 )
 
 // Проверяются только main-наборы исходников. Тестовые наборы исключены явно, а не

@@ -111,6 +111,33 @@ class ModuleBoundariesTest {
     }
 
     @Test
+    fun `импорт клиента, UI и базы в test-fixtures считается нарушением`() {
+        val cases = listOf(
+            "Fixture.kt: dev.aide.client → dev.aide.client.state.HostClient",
+            "Fixture.kt: androidx.compose → androidx.compose.runtime.Composable",
+            "Fixture.kt: org.jetbrains.compose → org.jetbrains.compose.resources.StringResource",
+            "Fixture.kt: app.cash.sqldelight → app.cash.sqldelight.db.SqlDriver",
+        )
+        cases.forEach { expected ->
+            val importLine = "import ${expected.substringAfter(" → ")}"
+            val violations = ModuleBoundaries.findViolations(
+                module = "test-fixtures",
+                files = mapOf("Fixture.kt" to "$importLine\n"),
+            )
+            assertEquals(listOf(expected), violations, "ожидалось нарушение для «$importLine»")
+        }
+    }
+
+    @Test
+    fun `импорт хоста в test-fixtures нарушением не считается`() {
+        val violations = ModuleBoundaries.findViolations(
+            module = "test-fixtures",
+            files = mapOf("Fixture.kt" to "import dev.aide.host.diff.LineDiffEngine\n"),
+        )
+        assertTrue(violations.isEmpty())
+    }
+
+    @Test
     fun `текст сообщения объясняет причину и действие`() {
         val message = ModuleBoundaries.message("client-ui", listOf("App.kt: dev.aide.host → dev.aide.host.HostApp"))
         assertTrue(message.contains("Нарушены границы модуля 'client-ui'"))

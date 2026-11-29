@@ -37,7 +37,7 @@ jobs:
         # :desktopApp:test — сквозная проверка этапа (T-0.15): тот же App, настоящий
         # EmbeddedHost и настоящее WebSocket-соединение. Без этой задачи в списке
         # главное доказательство приёмки этапа не запускалось бы нигде.
-        run: ./gradlew :domain:jvmTest :protocol:jvmTest :host-core:test :host-agent:test :host-tools:test :client-state:jvmTest :client-ui:jvmTest :desktopApp:test
+        run: ./gradlew :domain:jvmTest :protocol:jvmTest :host-core:test :host-agent:test :host-tools:test :test-fixtures:test :client-state:jvmTest :client-ui:jvmTest :desktopApp:test
 
       - name: Сквозной тест этапа действительно исполнился
         # Тест, который не запускается, не существует. Эта проверка превращает
@@ -81,6 +81,7 @@ jobs:
           check host-core    test    test
           check host-agent   test    test
           check host-tools   test    test
+          check test-fixtures test    test
           check client-state jvmTest commonTest jvmTest
           check client-ui    jvmTest commonTest jvmTest
           check desktopApp   test    test

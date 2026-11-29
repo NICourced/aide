@@ -84,6 +84,16 @@ object ModuleBoundaries {
             action = "описать нужный доступ портом в host-tools (WorkspaceBoundary, ToolCallRecorder) " +
                 "и реализовать его в host-core.",
         ),
+        ModuleBoundary(
+            module = "test-fixtures",
+            forbiddenPackagePrefixes = listOf(
+                "dev.aide.client", "androidx.compose", "org.jetbrains.compose", "app.cash.sqldelight",
+            ),
+            explanation = "Фикстуры этапа — хостовая инфраструктура: используют dev.aide.host для настоящего " +
+                "LineDiffEngine, но не знают клиента, UI и базы; в артефакты приложения не попадают (T-1.55).",
+            action = "выносить клиентский код в задачи-потребители; для доступа к БД использовать уже сгенерированные " +
+                "CBOR-артефакты, а не прямое обращение к хранилищу.",
+        ),
     )
 
     /** Возвращает список нарушений: «файл: запрещённый пакет» — по одной записи на каждое вхождение в начало строки с import. */

@@ -25,6 +25,7 @@ include(
     ":host-core",
     ":host-agent",
     ":host-tools",
+    ":test-fixtures",
     ":client-state",
     ":client-ui",
     ":platform-android",
