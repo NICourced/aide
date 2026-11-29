@@ -79,6 +79,39 @@ class DomainRoundTripTest {
     }
 
     @Test
+    fun `Hunk с explanation переживает round-trip`() {
+        val explained = DomainFixtures.hunk.copy(
+            explanation = HunkExplanation(
+                what = "Заменил заглушку на вызов сервиса",
+                why = "Чтобы токен выдавался реальным сервисом",
+            ),
+        )
+        assertEquals(explained, roundTrip(explained))
+    }
+
+    @Test
+    fun `Hunk без explanation читается из старой записи как null`() {
+        val bytes = cbor.encodeToByteArray(DomainFixtures.hunk.copy(explanation = null))
+        val decoded = cbor.decodeFromByteArray<Hunk>(bytes)
+        assertNull(decoded.explanation)
+    }
+
+    @Test
+    fun `Hunk без поля explanation вовсе декодируется в null`() {
+        val raw = RawHunk(
+            id = DomainFixtures.hunk.id,
+            filePath = DomainFixtures.hunk.filePath,
+            startLine = DomainFixtures.hunk.startLine,
+            kind = DomainFixtures.hunk.kind,
+            risk = DomainFixtures.hunk.risk,
+            lines = DomainFixtures.hunk.lines,
+        )
+        val bytes = cbor.encodeToByteArray(raw)
+        val decoded = cbor.decodeFromByteArray<Hunk>(bytes)
+        assertNull(decoded.explanation)
+    }
+
+    @Test
     fun `FileChange переживает round-trip и сохраняет previousPath`() {
         val decoded = roundTrip(DomainFixtures.fileChangeRenamed)
         assertEquals("src/auth/Login.kt", decoded.previousPath)
@@ -261,6 +294,20 @@ class DomainRoundTripTest {
         assertEquals(2, DomainFixtures.packet.addedLines)
         assertEquals(2, DomainFixtures.packet.removedLines)
     }
+
+    /**
+     * Двойник [Hunk] без поля `explanation`: проверяет, что запись, созданная до
+     * появления этого поля, декодируется с `null`, а не падает.
+     */
+    @Serializable
+    private data class RawHunk(
+        val id: HunkId,
+        val filePath: String,
+        val startLine: Int,
+        val kind: HunkKind,
+        val risk: RiskLevel,
+        val lines: List<HunkLine>,
+    )
 
     /**
      * Двойник [ChangePacket] без `init`-валидации: только через него можно собрать байты,

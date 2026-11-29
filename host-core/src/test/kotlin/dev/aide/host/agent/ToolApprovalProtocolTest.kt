@@ -236,15 +236,20 @@ private class ApprovalToolCallingModel(private val tool: String, private val arg
     override suspend fun complete(request: LlmRequest): LlmResponse {
         delay(APPROVAL_MODEL_DELAY_MILLIS)
         requests += request
-        return if (requests.size % 2 == 1) {
-            LlmResponse.Text(
+        val hasToolResult = request.messages.any { it.role.name == "TOOL" }
+        return when {
+            request.tools.isNotEmpty() && !hasToolResult -> LlmResponse.Text(
                 text = "",
                 cost = Cost(amountMicros = 0, known = true),
                 elapsedMillis = 1,
                 toolCalls = listOf(LlmToolCall(id = APPROVAL_CALL_ID, name = tool, arguments = arguments)),
             )
-        } else {
-            LlmResponse.Text(text = "готово", cost = Cost(amountMicros = 0, known = true), elapsedMillis = 1)
+            request.messages.any { it.content.contains("JSON-массива объектов") } -> LlmResponse.Text(
+                text = "[]",
+                cost = Cost(amountMicros = 0, known = true),
+                elapsedMillis = 1,
+            )
+            else -> LlmResponse.Text(text = "готово", cost = Cost(amountMicros = 0, known = true), elapsedMillis = 1)
         }
     }
 }

@@ -1,6 +1,7 @@
 package dev.aide.host.packet
 
 import dev.aide.agent.ports.ChangePackets
+import dev.aide.agent.ports.HunkExplanations
 import dev.aide.agent.ports.PacketAssemblyException
 import dev.aide.domain.AgentRun
 import dev.aide.domain.ChangePacket
@@ -8,6 +9,7 @@ import dev.aide.domain.ChangeProposal
 import dev.aide.domain.ChangeSource
 import dev.aide.domain.FileChange
 import dev.aide.domain.Hunk
+import dev.aide.domain.HunkExplanation
 import dev.aide.domain.HunkId
 import dev.aide.domain.PacketId
 import dev.aide.domain.PacketStatus
@@ -36,6 +38,7 @@ class ChangePacketAssembler(
     private val store: HostStore,
     private val sessions: ClientSessions,
     private val clock: () -> Instant,
+    private val explainer: HunkExplanations,
     private val diffEngine: LineDiffEngine = LineDiffEngine(),
 ) : ChangePackets {
 
@@ -59,8 +62,10 @@ class ChangePacketAssembler(
         val diffFiles = changeSet.files.map { diffEngine.diff(it) }
         val proposals = store.proposals.byTask(task.id)
         val merged = mergeFiles(diffFiles, proposals)
+        val explanations = explainer.explain(task, run, merged)
+        val explainedFiles = attachExplanations(merged, explanations)
 
-        val risk = packetRisk(run, merged, proposals)
+        val risk = packetRisk(run, explainedFiles, proposals)
         val tests = packetTests(run)
         val packet = ChangePacket(
             id = PacketId(task.id.value),
@@ -68,7 +73,7 @@ class ChangePacketAssembler(
             taskId = task.id,
             title = task.title,
             summary = run.plan.joinToString("; ") { it.summary },
-            files = merged,
+            files = explainedFiles,
             risk = risk,
             tests = tests,
             source = ChangeSource.AGENT,
@@ -107,6 +112,13 @@ class ChangePacketAssembler(
     }
 
     private fun Hunk.withId(id: HunkId): Hunk = copy(id = id)
+
+    private fun attachExplanations(
+        files: List<FileChange>,
+        explanations: Map<HunkId, HunkExplanation>,
+    ): List<FileChange> = files.map { file ->
+        file.copy(hunks = file.hunks.map { hunk -> hunk.copy(explanation = explanations[hunk.id]) })
+    }
 
     private suspend fun packetRisk(run: AgentRun, files: List<FileChange>, proposals: List<ChangeProposal>): RiskLevel {
         if (files.isEmpty() && proposals.isEmpty()) return RiskLevel.NORMAL

@@ -74,6 +74,7 @@ dependencies {
     // Клиент нужен интеграционным тестам транспорта. Правило границ проверяет
     // только main-наборы, поэтому ребро host-core → client-state в тестах легально.
     testImplementation(project(":client-state"))
+    testImplementation(project(":test-fixtures"))
     testImplementation(libs.ktor.client.cio)
     testImplementation(libs.ktor.client.websockets)
     testImplementation(libs.slf4j.simple)

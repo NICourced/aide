@@ -9,7 +9,9 @@ import dev.aide.domain.Cost
 import dev.aide.domain.FileChange
 import dev.aide.domain.FileChangeKind
 import dev.aide.domain.Hunk
+import dev.aide.domain.HunkExplanation
 import dev.aide.domain.HunkId
+import dev.aide.agent.ports.HunkExplanations
 import dev.aide.domain.HunkKind
 import dev.aide.domain.HunkLine
 import dev.aide.domain.LintFinding
@@ -32,6 +34,7 @@ import dev.aide.domain.TestStatus
 import dev.aide.domain.ToolCallId
 import dev.aide.domain.addedLines
 import dev.aide.domain.removedLines
+import dev.aide.fixtures.StageFixtures
 import dev.aide.protocol.HostEvent
 import dev.aide.host.git.GitCliFixture
 import dev.aide.host.git.JGitRepository
@@ -45,6 +48,7 @@ import dev.aide.host.workspace.Workspace
 import dev.aide.host.workspace.WorkspaceBoundaryAdapter
 import dev.aide.host.workspace.WorkspaceFileSystem
 import java.nio.file.Path
+import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -81,10 +85,7 @@ class ChangePacketAssemblerTest {
         val task = task(baseBranch = "master", branch = taskBranch)
         val run = run(task.id)
 
-        val assembler = ChangePacketAssembler(
-            workspaces = workspaces,
-            store = store,
-            sessions = sessions,
+        val assembler = assembler(
             clock = { Instant.fromEpochMilliseconds(1_758_535_200_000) },
         )
 
@@ -111,10 +112,7 @@ class ChangePacketAssemblerTest {
         val task = task(baseBranch = "master", branch = "ai/empty")
         val run = run(task.id)
 
-        val packet = ChangePacketAssembler(
-            workspaces = workspaces,
-            store = store,
-            sessions = sessions,
+        val packet = assembler(
             clock = { Instant.fromEpochMilliseconds(1_758_535_200_000) },
         ).publish(task, run)
 
@@ -166,10 +164,7 @@ class ChangePacketAssemblerTest {
             ),
         )
 
-        val packet = ChangePacketAssembler(
-            workspaces = workspaces,
-            store = store,
-            sessions = sessions,
+        val packet = assembler(
             clock = { Instant.fromEpochMilliseconds(1_758_535_200_000) },
         ).publish(task, run)
 
@@ -183,7 +178,7 @@ class ChangePacketAssemblerTest {
         openWorkspace(root)
         val task = task(baseBranch = "master", branch = taskBranch)
         val run = run(task.id)
-        val assembler = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock())
+        val assembler = assembler()
 
         val first = assembler.publish(task, run)
         assertEquals(1, first.revision)
@@ -252,7 +247,7 @@ class ChangePacketAssemblerTest {
             ),
         )
 
-        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock()).publish(task, run)
+        val packet = assembler().publish(task, run)
 
         assertEquals(1, packet.files.size, "diff и proposal одного пути объединены в один FileChange")
         val file = packet.files.single()
@@ -281,7 +276,7 @@ class ChangePacketAssemblerTest {
             ),
         )
 
-        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock()).publish(task, run)
+        val packet = assembler().publish(task, run)
 
         assertEquals(TestState.RED, packet.tests.state)
         assertEquals(listOf("com.example.LoginTest.shouldLogin"), packet.tests.failed)
@@ -296,7 +291,7 @@ class ChangePacketAssemblerTest {
         val run = run(task.id)
         val recording = RecordingClientSessions()
 
-        val packet = ChangePacketAssembler(workspaces, store, recording, clock = fixedClock()).publish(task, run)
+        val packet = assembler(sessions = recording).publish(task, run)
 
         val event = recording.events.filterIsInstance<HostEvent.ChangePacketRecorded>().singleOrNull()
         assertNotNull(event, "событие ChangePacketRecorded должно быть разослано")
@@ -349,7 +344,7 @@ class ChangePacketAssemblerTest {
             ),
         )
 
-        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = fixedClock()).publish(task, run)
+        val packet = assembler().publish(task, run)
 
         val file = packet.files.single { it.path == "src/Renamed.kt" }
         assertEquals("src/Login.kt", file.previousPath, "previousPath берётся из rename, а не из proposal")
@@ -363,7 +358,7 @@ class ChangePacketAssemblerTest {
         val run = run(task.id)
         val clock = Instant.fromEpochMilliseconds(1_758_535_200_000)
 
-        val packet = ChangePacketAssembler(workspaces, store, sessions, clock = { clock }).publish(task, run)
+        val packet = assembler(clock = { clock }).publish(task, run)
 
         assertEquals(PacketId(task.id.value), packet.id)
         assertEquals(1, packet.revision)
@@ -379,6 +374,97 @@ class ChangePacketAssemblerTest {
         assertEquals(clock, packet.createdAt)
     }
 
+    @Test
+    fun `explainer возвращает объяснения — они сохраняются на своих hunk'ах`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        val hunkId = HunkId("src/Login.kt:1-1")
+        val explainer = HunkExplanations { _, _, files ->
+            mapOf(
+                hunkId to HunkExplanation(
+                    what = "Заменил параметр",
+                    why = "Добавить scope",
+                ),
+            ) + files.flatMap { it.hunks }.filter { it.id != hunkId }.associate {
+                it.id to HunkExplanation(what = "другое", why = "причина")
+            }
+        }
+
+        val packet = assembler(explainer = explainer).publish(task, run)
+
+        val file = packet.files.single { it.path == "src/Login.kt" }
+        val hunk = file.hunks.single { it.id == hunkId }
+        assertEquals("Заменил параметр", hunk.explanation?.what)
+        assertEquals("Добавить scope", hunk.explanation?.why)
+    }
+
+    @Test
+    fun `пустая map explainer'а даёт пакет с null explanation`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+
+        val packet = assembler().publish(task, run)
+
+        assertTrue(packet.files.all { file -> file.hunks.all { it.explanation == null } })
+    }
+
+    @Test
+    fun `explainer вызывается ровно один раз на ревизию`() = runBlocking {
+        val (root, _, taskBranch) = prepareRepo()
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        var calls = 0
+        val explainer = HunkExplanations { _, _, _ ->
+            calls++
+            emptyMap()
+        }
+        val asm = assembler(explainer = explainer)
+
+        asm.publish(task, run)
+        root.resolve("src/Login.kt").writeText("fun login(token: String, scope: String) = Unit\n")
+        GitCliFixture.run(listOf("git", "add", "src/Login.kt"), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "вторая правка"), root)
+        asm.publish(task, run)
+
+        assertEquals(2, calls, "по одному вызову explainer на каждую ревизию")
+        val first = store.packets.load(PacketId(task.id.value), 1)
+        assertNotNull(first)
+        assertTrue(first.files.firstOrNull()?.hunks?.firstOrNull()?.explanation == null)
+    }
+
+    @Test
+    fun `пакет из 20 hunk'ов в одном файле получает свои объяснения через сборщик`() = runBlocking {
+        val path = "service/MegaService.kt"
+        val pair = StageFixtures.singleFilePair()
+        val (root, _, taskBranch) = prepareRepoWithContent(path, pair.base, pair.changed)
+        openWorkspace(root)
+        val task = task(baseBranch = "master", branch = taskBranch)
+        val run = run(task.id)
+        val explainer = HunkExplanations { _, _, files ->
+            files.flatMap { it.hunks }.associate {
+                it.id to HunkExplanation(
+                    what = "что-${it.id.value}",
+                    why = "зачем-${it.id.value}",
+                )
+            }
+        }
+
+        val packet = assembler(explainer = explainer).publish(task, run)
+        val stored = store.packets.load(packet.id, packet.revision)
+        assertNotNull(stored, "пакет должен лежать в store")
+        val file = stored.files.single { it.path == path }
+        assertEquals(20, file.hunks.size, "ровно 20 hunk'ов в одном файле")
+        file.hunks.forEach { hunk ->
+            assertEquals("что-${hunk.id.value}", hunk.explanation?.what, "своё what для ${hunk.id.value}")
+            assertEquals("зачем-${hunk.id.value}", hunk.explanation?.why, "своё why для ${hunk.id.value}")
+        }
+    }
+
     private class RecordingClientSessions : ClientSessions() {
         val events = mutableListOf<HostEvent>()
         override suspend fun broadcast(event: HostEvent) {
@@ -389,6 +475,18 @@ class ChangePacketAssemblerTest {
 
     private fun fixedClock(): () -> Instant = { Instant.fromEpochMilliseconds(1_758_535_200_000) }
 
+    private fun assembler(
+        sessions: ClientSessions = this.sessions,
+        clock: () -> Instant = fixedClock(),
+        explainer: HunkExplanations = HunkExplanations { _, _, _ -> emptyMap() },
+    ): ChangePacketAssembler = ChangePacketAssembler(
+        workspaces = workspaces,
+        store = store,
+        sessions = sessions,
+        clock = clock,
+        explainer = explainer,
+    )
+
     private fun prepareRepo(): Triple<Path, String, String> {
         val root = repo.root
         GitCliFixture.createRepo(root)
@@ -398,6 +496,26 @@ class ChangePacketAssemblerTest {
         root.resolve("src/Login.kt").writeText("fun login(token: String) = Unit\n")
         GitCliFixture.run(listOf("git", "add", "src/Login.kt"), root)
         GitCliFixture.run(listOf("git", "commit", "-m", "правка"), root)
+        return Triple(root, baseCommit, taskBranch)
+    }
+
+    private fun prepareRepoWithContent(
+        path: String,
+        base: String,
+        changed: String,
+    ): Triple<Path, String, String> {
+        val root = repo.root
+        GitCliFixture.createEmptyRepo(root)
+        root.resolve(path).parent?.createDirectories()
+        root.resolve(path).writeText(base)
+        GitCliFixture.run(listOf("git", "add", path), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "base"), root)
+        val baseCommit = GitCliFixture.headHash(root)
+        val taskBranch = "ai/task"
+        GitCliFixture.run(listOf("git", "checkout", "-b", taskBranch), root)
+        root.resolve(path).writeText(changed)
+        GitCliFixture.run(listOf("git", "add", path), root)
+        GitCliFixture.run(listOf("git", "commit", "-m", "changed"), root)
         return Triple(root, baseCommit, taskBranch)
     }
 

@@ -31,6 +31,17 @@ object StageFixtures {
     /** Пакет из одного файла с ровно 20 hunk'ами; касается первой и последней строк. */
     fun packetSingleFile(): ChangePacket = buildSingleFile().packet
 
+    /**
+     * Пара текстов (база/изменения) для пакета из одного файла с 20 hunk'ами.
+     *
+     * Полезна для сквозных тестов `ChangePacketAssembler`, которым нужен реальный git-дифф,
+     * а не готовый пакет.
+     */
+    fun singleFilePair(): FileTextPair = buildSingleFile().let {
+        val scenario = it.scenarios.values.single()
+        FileTextPair(scenario.base, scenario.changed)
+    }
+
     /** Пакет из 30 файлов по одному hunk'у. */
     fun packetThirtyFiles(): ChangePacket = buildThirtyFiles().packet
 

@@ -80,6 +80,15 @@ data class FileChange(
     val previousPath: String? = null,
 )
 
+/** Объяснение агента конкретного блока изменений: что изменено и зачем (FR-DIFF-14). */
+@Serializable
+data class HunkExplanation(
+    /** Что именно изменено в блоке. */
+    val what: String,
+    /** Зачем (мотивация / цель) изменение сделано. */
+    val why: String,
+)
+
 /** Один связанный блок изменений — единица показа и решения на мобильном экране (§ 4). */
 @Serializable
 data class Hunk(
@@ -95,6 +104,8 @@ data class Hunk(
     val risk: RiskLevel,
     /** Строки блока в порядке следования. */
     val lines: List<HunkLine>,
+    /** Объяснение агента по блоку; null — объяснение не построено (FR-DIFF-18). */
+    val explanation: HunkExplanation? = null,
 )
 
 /** Полуинтервал изменённого текста в индексах строки: [start, endExclusive). */
