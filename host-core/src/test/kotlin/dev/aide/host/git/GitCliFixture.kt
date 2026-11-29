@@ -58,6 +58,11 @@ object GitCliFixture {
         requireGit()
         Files.createDirectories(root)
         run(listOf(GIT, "init", "-b", "master"), root)
+        // Локальная конфигурация авторства: в чистом CI-окружении глобальный git config
+        // отсутствует, и `git commit` молча не создаёт коммитов, маскируя ошибку.
+        run(listOf(GIT, "config", "user.email", "test@aide.dev"), root)
+        run(listOf(GIT, "config", "user.name", "Aide Test"), root)
+        run(listOf(GIT, "config", "commit.gpgsign", "false"), root)
         return root
     }
 
