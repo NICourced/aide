@@ -11,6 +11,7 @@ import dev.aide.domain.FileChange
 import dev.aide.domain.Hunk
 import dev.aide.domain.HunkExplanation
 import dev.aide.domain.HunkId
+import dev.aide.domain.HunkRisk
 import dev.aide.domain.LineKind
 import dev.aide.domain.Task
 import kotlinx.coroutines.currentCoroutineContext
@@ -23,10 +24,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 
 /**
- * Реализация [HunkExplanations] через выбранную модель (T-1.25).
+ * Реализация [HunkExplanations] через выбранную модель (T-1.25, T-1.26).
  *
  * Один запрос на пакет (порциями при превышении бюджета), разбор JSON-ответа,
  * пропуск неизвестных id и битых элементов, деградация в пустую map без исключений.
+ * Распознаёт риски hunk'а (HunkRisk) и возвращает их в объяснении.
  */
 class ModelHunkExplainer(
     private val models: ModelProvider,
@@ -186,7 +188,9 @@ class ModelHunkExplainer(
             "Ты объясняешь отдельные блоки изменений в коде. Для каждого блока (hunk) " +
                 "напиши, что именно изменено и зачем, в контексте цели задачи. Ответ строго " +
                 "в формате JSON-массива объектов {\"id\": \"<hunk-id>\", \"what\": \"...\", " +
-                "\"why\": \"...\"} и ничего кроме. Описывай только конкретный блок, не файл целиком."
+                "\"why\": \"...\", \"risks\": [\"<risk>\"]} и ничего кроме. Поле risks " +
+                "опционально; допустимые значения: PUBLIC_API, DATABASE_SCHEMA, DEFAULT_BEHAVIOR, " +
+                "PERMISSIONS. Описывай только конкретный блок, не файл целиком."
     }
 }
 
@@ -214,8 +218,20 @@ private object JsonExtractor {
             ?.takeIf { it in knownIds }
         val what = stringField(obj, "what")?.trim()?.takeIf { it.isNotEmpty() }
         val why = stringField(obj, "why")?.trim()?.takeIf { it.isNotEmpty() }
-        return if (id != null && what != null && why != null) id to HunkExplanation(what, why) else null
+        val risks = parseRisks(obj)
+        return if (id != null && what != null && why != null) {
+            id to HunkExplanation(what = what, why = why, risks = risks)
+        } else {
+            null
+        }
     }
+
+    private fun parseRisks(obj: JsonObject): List<HunkRisk> =
+        stringListField(obj, "risks")
+            ?.mapNotNull { raw ->
+                runCatching { HunkRisk.valueOf(raw.uppercase()) }.getOrNull()
+            }
+            ?: emptyList()
 
     private fun findTopLevelArray(text: String): String? {
         var from = 0
@@ -276,6 +292,16 @@ private object JsonExtractor {
     private fun stringField(obj: JsonObject, key: String): String? {
         val value = obj.entries.find { it.key.equals(key, ignoreCase = true) }?.value
         return if (value is JsonNull) null else value?.jsonPrimitive?.content
+    }
+
+    private fun stringListField(obj: JsonObject, key: String): List<String>? {
+        val value = obj.entries.find { it.key.equals(key, ignoreCase = true) }?.value
+        return when (value) {
+            is JsonArray -> value.mapNotNull { element ->
+                if (element is JsonNull) null else runCatching { element.jsonPrimitive.content }.getOrNull()
+            }
+            else -> null
+        }
     }
 
     private data class ScanStep(val nextIndex: Int, val depth: Int, val end: Int)

@@ -11,12 +11,15 @@ import dev.aide.domain.FileChange
 import dev.aide.domain.Hunk
 import dev.aide.domain.HunkExplanation
 import dev.aide.domain.HunkId
+import dev.aide.domain.HunkRisk
 import dev.aide.domain.PacketId
 import dev.aide.domain.PacketStatus
 import dev.aide.domain.RiskLevel
 import dev.aide.domain.Task
 import dev.aide.domain.TestState
 import dev.aide.domain.TestStatus
+import dev.aide.domain.relation.importRelations
+import dev.aide.domain.risk.riskAreasOf
 import dev.aide.host.diff.LineDiffEngine
 import dev.aide.host.risk.DeterministicChangeRisk
 import dev.aide.host.server.ClientSessions
@@ -27,11 +30,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Instant
 
 /**
- * Сборка и сохранение неизменяемого пакета изменений после прогона (T-1.24).
+ * Сборка и сохранение неизменяемого пакета изменений после прогона (T-1.24, T-1.26).
  *
  * Пакет собирается из git-diff между базовой и задачной ветками и из очереди
  * неприменённых предложений по задаче. Доработка создаёт новую ревизию;
  * прежняя остаётся неизменной в базе.
+ * Каждый hunk обогащается рисками (путь + мнение модели) и связанными файлами
+ * по графу импортов.
  */
 class ChangePacketAssembler(
     private val workspaces: OpenWorkspaces,
@@ -63,7 +68,9 @@ class ChangePacketAssembler(
         val proposals = store.proposals.byTask(task.id)
         val merged = mergeFiles(diffFiles, proposals)
         val explanations = explainer.explain(task, run, merged)
-        val explainedFiles = attachExplanations(merged, explanations)
+        val trackedSources = opened.git.changeSets.trackedSources(changeSet.headCommit)
+        val relations = importRelations(merged.map { it.path }, trackedSources)
+        val explainedFiles = enrichExplanations(merged, explanations, relations)
 
         val risk = packetRisk(run, explainedFiles, proposals)
         val tests = packetTests(run)
@@ -113,11 +120,30 @@ class ChangePacketAssembler(
 
     private fun Hunk.withId(id: HunkId): Hunk = copy(id = id)
 
-    private fun attachExplanations(
+    private fun enrichExplanations(
         files: List<FileChange>,
         explanations: Map<HunkId, HunkExplanation>,
+        relations: Map<String, List<String>>,
     ): List<FileChange> = files.map { file ->
-        file.copy(hunks = file.hunks.map { hunk -> hunk.copy(explanation = explanations[hunk.id]) })
+        file.copy(hunks = file.hunks.map { hunk -> enrichHunk(hunk, explanations[hunk.id], relations[hunk.filePath]) })
+    }
+
+    private fun enrichHunk(
+        hunk: Hunk,
+        modelExplanation: HunkExplanation?,
+        relatedFiles: List<String>?,
+    ): Hunk {
+        val pathRisks = riskAreasOf(hunk.filePath)
+        val behaviorRisks = modelExplanation?.risks?.filter { it == HunkRisk.DEFAULT_BEHAVIOR } ?: emptyList()
+        val combinedRisks = HunkRisk.entries.filter { it in pathRisks || it in behaviorRisks }
+        val files = relatedFiles ?: emptyList()
+        val explanation = when {
+            modelExplanation != null -> modelExplanation.copy(risks = combinedRisks, relatedFiles = files)
+            combinedRisks.isNotEmpty() || files.isNotEmpty() ->
+                HunkExplanation(what = "", why = "", risks = combinedRisks, relatedFiles = files)
+            else -> null
+        }
+        return hunk.copy(explanation = explanation)
     }
 
     private suspend fun packetRisk(run: AgentRun, files: List<FileChange>, proposals: List<ChangeProposal>): RiskLevel {

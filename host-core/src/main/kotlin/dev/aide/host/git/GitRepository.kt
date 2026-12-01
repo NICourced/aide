@@ -158,6 +158,16 @@ interface ChangeSetRepository {
 
     /** Читает диапазон строк файла из blob'а коммита [commit]. */
     fun readContext(commit: String, path: String, startLine: Int, lineCount: Int): List<ContextLinePayload>
+
+    /**
+     * Все отслеживаемые исходники дерева коммита [commit] (T-1.26).
+     *
+     * Возвращает только файлы с поддержанными расширениями и не больше 128 КиБ;
+     * чтение идёт из объектов git, а не из рабочего дерева. Невалидные или
+     * нечитаемые файлы пропускаются: задача графа импортов не ломается из-за
+     * одного битого исходника.
+     */
+    fun trackedSources(commit: String): Map<String, String>
 }
 
 /**

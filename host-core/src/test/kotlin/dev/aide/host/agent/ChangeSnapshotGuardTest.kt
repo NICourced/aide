@@ -283,6 +283,7 @@ private class RefusingGit : GitRepository {
             startLine: Int,
             lineCount: Int,
         ): List<ContextLinePayload> = emptyList()
+            override fun trackedSources(commit: String): Map<String, String> = emptyMap()
     }
 
     override fun close() = Unit

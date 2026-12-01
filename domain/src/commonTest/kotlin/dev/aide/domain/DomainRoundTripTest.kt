@@ -90,6 +90,31 @@ class DomainRoundTripTest {
     }
 
     @Test
+    fun `HunkExplanation с рисками и связями переживает round-trip`() {
+        val explained = DomainFixtures.hunk.copy(
+            explanation = HunkExplanation(
+                what = "Добавил поле",
+                why = "Для нового API",
+                risks = listOf(HunkRisk.PUBLIC_API, HunkRisk.DEFAULT_BEHAVIOR),
+                relatedFiles = listOf("src/a/Client.kt", "src/b/Service.kt"),
+            ),
+        )
+        assertEquals(explained, roundTrip(explained))
+    }
+
+    @Test
+    fun `HunkExplanation без новых полей декодируется с пустыми списками`() {
+        val raw = RawHunkExplanation(
+            what = "Старый ответ",
+            why = "Без рисков и связей",
+        )
+        val bytes = cbor.encodeToByteArray(raw)
+        val decoded = cbor.decodeFromByteArray<HunkExplanation>(bytes)
+        assertEquals(emptyList<HunkRisk>(), decoded.risks)
+        assertEquals(emptyList<String>(), decoded.relatedFiles)
+    }
+
+    @Test
     fun `Hunk без explanation читается из старой записи как null`() {
         val bytes = cbor.encodeToByteArray(DomainFixtures.hunk.copy(explanation = null))
         val decoded = cbor.decodeFromByteArray<Hunk>(bytes)
@@ -307,6 +332,16 @@ class DomainRoundTripTest {
         val kind: HunkKind,
         val risk: RiskLevel,
         val lines: List<HunkLine>,
+    )
+
+    /**
+     * Двойник [HunkExplanation] без полей `risks` и `relatedFiles`: запись T-1.25
+     * должна декодироваться с пустыми списками, а не падать.
+     */
+    @Serializable
+    private data class RawHunkExplanation(
+        val what: String,
+        val why: String,
     )
 
     /**

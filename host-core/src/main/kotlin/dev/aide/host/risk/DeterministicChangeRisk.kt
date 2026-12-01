@@ -1,11 +1,13 @@
 package dev.aide.host.risk
 
 import dev.aide.domain.FileChange
+import dev.aide.domain.HunkRisk
 import dev.aide.domain.RiskLevel
 import dev.aide.domain.RunId
 import dev.aide.domain.TestState
 import dev.aide.domain.TestStatus
 import dev.aide.domain.risk.RiskEvaluator
+import dev.aide.domain.risk.riskAreasOf
 import dev.aide.host.store.RunStore
 import dev.aide.tools.ports.ChangeRisk
 
@@ -31,57 +33,17 @@ class DeterministicChangeRisk(private val runs: RunStore) : ChangeRisk {
             else -> lintFindings.size
         }
         val threshold = run?.safeVolumeThresholdLines ?: RiskEvaluator.DEFAULT_VOLUME_THRESHOLD_LINES
+        val allRisks = files.flatMap { riskAreasOf(it.path) }.toSet()
         return RiskEvaluator.evaluate(
             changes = RiskEvaluator.Input(
                 files = files,
                 tests = TestStatus(state = state, lintFindings = lintCount),
                 totalChangedLines = files.sumOf { it.addedLines + it.removedLines },
-                touchesPublicApi = files.any { touchesPublicApi(it.path) },
-                touchesDatabaseSchema = files.any { touchesDatabaseSchema(it.path) },
-                touchesPermissionsOrSecrets = files.any { touchesPermissionsOrSecrets(it.path) },
+                touchesPublicApi = HunkRisk.PUBLIC_API in allRisks,
+                touchesDatabaseSchema = HunkRisk.DATABASE_SCHEMA in allRisks,
+                touchesPermissionsOrSecrets = HunkRisk.PERMISSIONS in allRisks,
             ),
             volumeThresholdLines = threshold,
         )
     }
-
-    private fun touchesPublicApi(path: String): Boolean {
-        val normalized = normalized(path)
-        val fileName = fileNameOf(normalized)
-        return fileName.endsWith(".proto") ||
-            fileName.endsWith(".graphql") ||
-            fileName.endsWith(".graphqls") ||
-            fileName.startsWith("openapi") ||
-            fileName.startsWith("swagger")
-    }
-
-    private fun touchesDatabaseSchema(path: String): Boolean {
-        val normalized = normalized(path)
-        val fileName = fileNameOf(normalized)
-        val segments = segments(normalized)
-        return fileName.endsWith(".sql") ||
-            fileName.endsWith(".sq") ||
-            fileName.endsWith(".sqm") ||
-            segments.any { it == "migration" || it == "migrations" }
-    }
-
-    private fun touchesPermissionsOrSecrets(path: String): Boolean {
-        val normalized = normalized(path)
-        val fileName = fileNameOf(normalized)
-        val segments = segments(normalized)
-        return fileName.startsWith(".env") ||
-            fileName.endsWith(".pem") ||
-            fileName.endsWith(".key") ||
-            fileName.endsWith(".p12") ||
-            fileName.endsWith(".keystore") ||
-            fileName.contains("secret") ||
-            fileName.contains("credential") ||
-            segments.any { it == "permissions" }
-    }
-
-    private fun normalized(path: String): String = path.replace('\\', '/').lowercase()
-
-    private fun fileNameOf(normalized: String): String = normalized.substringAfterLast('/')
-
-    private fun segments(normalized: String): List<String> =
-        normalized.split('/').filter { it.isNotEmpty() }
 }

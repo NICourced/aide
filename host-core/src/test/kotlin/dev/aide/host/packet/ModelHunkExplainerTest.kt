@@ -17,6 +17,7 @@ import dev.aide.domain.HunkExplanation
 import dev.aide.domain.HunkId
 import dev.aide.domain.HunkKind
 import dev.aide.domain.HunkLine
+import dev.aide.domain.HunkRisk
 import dev.aide.domain.LineKind
 import dev.aide.domain.PlanStep
 import dev.aide.domain.RiskLevel
@@ -339,6 +340,45 @@ class ModelHunkExplainerTest {
         val whys = explanations.map { it.why }.toSet()
         assertEquals(20, whats.size, "what различаются между блоками")
         assertEquals(20, whys.size, "why различаются между блоками")
+    }
+
+    @Test
+    fun `поле risks распознаётся в разном регистре`() {
+        runBlocking {
+            val h1 = hunk("h-1", "src/A.kt", listOf("a"))
+            val files = listOf(fileWithHunks(h1))
+            val response = LlmResponse.Text(
+                text = """
+                    [{ "id": "h-1", "what": "Что", "why": "Потому", "risks": ["default_behavior", "PUBLIC_API"] }]
+                """.trimIndent(),
+                cost = Cost(),
+                elapsedMillis = 1,
+            )
+
+            val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
+
+            val risks = result[h1.id]?.risks
+            assertEquals(listOf(HunkRisk.DEFAULT_BEHAVIOR, HunkRisk.PUBLIC_API), risks)
+        }
+    }
+
+    @Test
+    fun `неизвестные риски отбрасываются`() {
+        runBlocking {
+            val h1 = hunk("h-1", "src/A.kt", listOf("a"))
+            val files = listOf(fileWithHunks(h1))
+            val response = LlmResponse.Text(
+                text = """
+                    [{ "id": "h-1", "what": "Что", "why": "Потому", "risks": ["DEFAULT_BEHAVIOR", "BOGUS", " permissions "] }]
+                """.trimIndent(),
+                cost = Cost(),
+                elapsedMillis = 1,
+            )
+
+            val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
+
+            assertEquals(listOf(HunkRisk.DEFAULT_BEHAVIOR), result[h1.id]?.risks)
+        }
     }
 
     private fun explainer(

@@ -60,6 +60,13 @@ class PacketDiffOperation(private val repository: Repository) : ChangeSetReposit
         return blobs.lines(blobId, startLine, lineCount)
     }
 
+    override fun trackedSources(commit: String): Map<String, String> {
+        val commitId = resolveOrThrow(commit)
+        return RevWalk(repository).use { walk ->
+            collectTrackedSources(repository, blobs, walk.parseCommit(commitId).tree)
+        }
+    }
+
     private fun requireValidRange(startLine: Int, lineCount: Int) {
         if (startLine < 1 || lineCount < 1 || lineCount > MAX_CONTEXT_LINES) {
             throw GitAccessException(ProtocolError.InvalidDiffRange(startLine, lineCount))
@@ -114,6 +121,42 @@ class PacketDiffOperation(private val repository: Repository) : ChangeSetReposit
     }
 }
 
+private val SUPPORTED_EXTENSIONS = listOf(
+    ".kt", ".kts", ".java",
+    ".dart",
+    ".ts", ".tsx", ".js", ".jsx",
+)
+
+private fun collectTrackedSources(repository: Repository, blobs: BlobReader, tree: RevTree): Map<String, String> =
+    TreeWalk(repository).use { treeWalk ->
+        treeWalk.addTree(tree)
+        treeWalk.isRecursive = true
+        val result = mutableMapOf<String, String>()
+        while (treeWalk.next()) {
+            collectSourceEntry(treeWalk, blobs, result)
+        }
+        result
+    }
+
+private fun collectSourceEntry(
+    treeWalk: TreeWalk,
+    blobs: BlobReader,
+    result: MutableMap<String, String>,
+) {
+    val path = treeWalk.pathString
+    if (isSupportedSourceExtension(path)) {
+        val objectId = treeWalk.getObjectId(0)
+        if (ObjectId.zeroId() != objectId) {
+            blobs.sourceText(objectId)?.let { text -> result[path] = text }
+        }
+    }
+}
+
+private fun isSupportedSourceExtension(path: String): Boolean {
+    val lower = path.lowercase()
+    return SUPPORTED_EXTENSIONS.any { lower.endsWith(it) }
+}
+
 private class BlobReader(private val repository: Repository) {
 
     fun text(id: ObjectId): String? {
@@ -131,6 +174,19 @@ private class BlobReader(private val repository: Repository) {
         }
         return readText(loader)
     }
+
+    /**
+     * Читает исходник для графа импортов: лимит 128 КиБ, битые файлы — null.
+     *
+     * Отдельный метод, потому что здесь ошибки не прерывают сборку пакета:
+     * недочитаемый исходник просто исключается из графа.
+     */
+    fun sourceText(id: ObjectId): String? = runCatching {
+        if (ObjectId.zeroId() == id) return null
+        val loader = openBlob(id) ?: return null
+        if (loader.size > MAX_SOURCE_BYTES) return null
+        readText(loader)
+    }.getOrNull()
 
     fun lines(blobId: ObjectId, startLine: Int, lineCount: Int): List<ContextLinePayload> {
         val loader = openBlob(blobId) ?: return emptyList()
@@ -183,5 +239,6 @@ private class BlobReader(private val repository: Repository) {
 
     private companion object {
         private const val MAX_BLOB_BYTES: Long = 512 * 1024L
+        private const val MAX_SOURCE_BYTES: Long = 128 * 1024L
     }
 }

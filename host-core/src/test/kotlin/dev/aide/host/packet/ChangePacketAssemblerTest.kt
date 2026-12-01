@@ -14,6 +14,7 @@ import dev.aide.domain.HunkId
 import dev.aide.agent.ports.HunkExplanations
 import dev.aide.domain.HunkKind
 import dev.aide.domain.HunkLine
+import dev.aide.domain.HunkRisk
 import dev.aide.domain.LintFinding
 import dev.aide.domain.LineKind
 import dev.aide.domain.PacketId
@@ -462,6 +463,156 @@ class ChangePacketAssemblerTest {
         file.hunks.forEach { hunk ->
             assertEquals("что-${hunk.id.value}", hunk.explanation?.what, "своё what для ${hunk.id.value}")
             assertEquals("зачем-${hunk.id.value}", hunk.explanation?.why, "своё why для ${hunk.id.value}")
+        }
+    }
+
+    @Test
+    fun `изменение sql даёт DATABASE_SCHEMA в рисках hunk'а независимо от модели`() {
+        runBlocking {
+            val (root, _, taskBranch) = prepareRepoWithContent(
+                "db/migration/001.sql",
+                "CREATE TABLE t (id INT);\n",
+                "CREATE TABLE t (id INT, name TEXT);\n",
+            )
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+
+            val packet = assembler().publish(task, run)
+
+            val hunk = packet.files.single().hunks.single()
+            assertEquals(listOf(HunkRisk.DATABASE_SCHEMA), hunk.explanation?.risks)
+        }
+    }
+
+    @Test
+    fun `связи hunk'а строятся по графу импортов`() {
+        runBlocking {
+            val root = repo.root
+            GitCliFixture.createEmptyRepo(root)
+            root.resolve("src/a/Used.kt").parent?.createDirectories()
+            root.resolve("src/a/Used.kt").writeText("package a\nclass Used\n")
+            root.resolve("src/b/Importer.kt").parent?.createDirectories()
+            root.resolve("src/b/Importer.kt").writeText("package b\nimport a.Used\n")
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "base"), root)
+            val taskBranch = "ai/task"
+            GitCliFixture.run(listOf("git", "checkout", "-b", taskBranch), root)
+            root.resolve("src/a/Used.kt").writeText("package a\nclass Used(val x: Int)\n")
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "change"), root)
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+
+            val packet = assembler().publish(task, run)
+
+            val hunk = packet.files.single { it.path == "src/a/Used.kt" }.hunks.single()
+            assertEquals(listOf("src/b/Importer.kt"), hunk.explanation?.relatedFiles)
+        }
+    }
+
+    @Test
+    fun `связи от модели перезаписываются графом импортов`() {
+        runBlocking {
+            val (root, _, taskBranch) = prepareRepo()
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+            val hunkId = HunkId("src/Login.kt:1-1")
+            val explainer = HunkExplanations { _, _, files ->
+                files.flatMap { it.hunks }.associate {
+                    it.id to HunkExplanation(
+                        what = "что",
+                        why = "зачем",
+                        relatedFiles = listOf("model/fake.kt"),
+                    )
+                }
+            }
+
+            val packet = assembler(explainer = explainer).publish(task, run)
+
+            val hunk = packet.files.single().hunks.single { it.id == hunkId }
+            assertEquals(emptyList<String>(), hunk.explanation?.relatedFiles, "связи модели заменены графом")
+        }
+    }
+
+    @Test
+    fun `модель не ответила но есть связи — объяснение создаётся с пустыми what why`() {
+        runBlocking {
+            val root = repo.root
+            GitCliFixture.createEmptyRepo(root)
+            root.resolve("src/a/Used.kt").parent?.createDirectories()
+            root.resolve("src/a/Used.kt").writeText("package a\nclass Used\n")
+            root.resolve("src/b/Importer.kt").parent?.createDirectories()
+            root.resolve("src/b/Importer.kt").writeText("package b\nimport a.Used\n")
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "base"), root)
+            val taskBranch = "ai/task"
+            GitCliFixture.run(listOf("git", "checkout", "-b", taskBranch), root)
+            root.resolve("src/a/Used.kt").writeText("package a\nclass Used(val x: Int)\n")
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "change"), root)
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+
+            val packet = assembler().publish(task, run)
+
+            val hunk = packet.files.single { it.path == "src/a/Used.kt" }.hunks.single()
+            assertEquals("", hunk.explanation?.what)
+            assertEquals("", hunk.explanation?.why)
+            assertEquals(listOf("src/b/Importer.kt"), hunk.explanation?.relatedFiles)
+        }
+    }
+
+    @Test
+    fun `модель прислала DEFAULT_BEHAVIOR — он сохраняется в рисках`() {
+        runBlocking {
+            val (root, _, taskBranch) = prepareRepo()
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+            val hunkId = HunkId("src/Login.kt:1-1")
+            val explainer = HunkExplanations { _, _, files ->
+                files.flatMap { it.hunks }.associate {
+                    it.id to HunkExplanation(
+                        what = "что",
+                        why = "зачем",
+                        risks = listOf(HunkRisk.DEFAULT_BEHAVIOR),
+                    )
+                }
+            }
+
+            val packet = assembler(explainer = explainer).publish(task, run)
+
+            val hunk = packet.files.single().hunks.single { it.id == hunkId }
+            assertEquals(listOf(HunkRisk.DEFAULT_BEHAVIOR), hunk.explanation?.risks)
+        }
+    }
+
+    @Test
+    fun `модель прислала DATABASE_SCHEMA для обычного файла — в списке его нет`() {
+        runBlocking {
+            val (root, _, taskBranch) = prepareRepo()
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+            val hunkId = HunkId("src/Login.kt:1-1")
+            val explainer = HunkExplanations { _, _, files ->
+                files.flatMap { it.hunks }.associate {
+                    it.id to HunkExplanation(
+                        what = "что",
+                        why = "зачем",
+                        risks = listOf(HunkRisk.DATABASE_SCHEMA),
+                    )
+                }
+            }
+
+            val packet = assembler(explainer = explainer).publish(task, run)
+
+            val hunk = packet.files.single().hunks.single { it.id == hunkId }
+            assertTrue(HunkRisk.DATABASE_SCHEMA !in (hunk.explanation?.risks ?: emptyList()))
         }
     }
 

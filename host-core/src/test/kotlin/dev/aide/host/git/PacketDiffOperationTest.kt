@@ -4,6 +4,7 @@ import dev.aide.host.diff.TextDiffInput
 import dev.aide.host.workspace.TempRepoFixture
 import dev.aide.protocol.ProtocolError
 import java.nio.file.Files
+import kotlin.io.path.createDirectories
 import kotlin.io.path.writeBytes
 import kotlin.io.path.writeText
 import kotlin.test.AfterTest
@@ -237,6 +238,76 @@ class PacketDiffOperationTest {
             val changeSet = it.changeSets.read("master", "ai/task")
 
             assertEquals(0, changeSet.files.size, "mode-change без изменения содержимого не попадает в пакет")
+        }
+    }
+
+    @Test
+    fun `trackedSources отдаёт только исходники поддержанных расширений`() {
+        val root = Files.createTempDirectory("aide-tracked-")
+        try {
+            GitCliFixture.createEmptyRepo(root)
+            root.resolve("src/Login.kt").apply { parent?.createDirectories() }.writeText("class Login\n")
+            root.resolve("src/Auth.java").writeText("class Auth {}\n")
+            root.resolve("src/App.ts").writeText("export const app = 1\n")
+            root.resolve("lib/x.dart").apply { parent?.createDirectories() }.writeText("class X {}\n")
+            root.resolve("docs/readme.md").apply { parent?.createDirectories() }.writeText("# readme\n")
+            root.resolve("binary.bin").writeBytes(byteArrayOf(0x00, 0x01, 0x02))
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "исходники"), root)
+            val head = GitCliFixture.headHash(root)
+
+            JGitRepository.open(root).use {
+                val sources = it.changeSets.trackedSources(head)
+
+                assertEquals(setOf("src/Login.kt", "src/Auth.java", "src/App.ts", "lib/x.dart"), sources.keys)
+                assertTrue("docs/readme.md" !in sources, "md не входит в исходники")
+                assertTrue("binary.bin" !in sources, "bin не входит в исходники")
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `trackedSources уважает предел размера`() {
+        val root = Files.createTempDirectory("aide-tracked-")
+        try {
+            GitCliFixture.createEmptyRepo(root)
+            root.resolve("huge.kt").writeText("x".repeat(128 * 1024 + 1))
+            root.resolve("small.kt").writeText("class Small\n")
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "размер"), root)
+            val head = GitCliFixture.headHash(root)
+
+            JGitRepository.open(root).use {
+                val sources = it.changeSets.trackedSources(head)
+
+                assertTrue("huge.kt" !in sources, "файл больше 128 КиБ исключён")
+                assertEquals("class Small\n", sources["small.kt"])
+            }
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `trackedSources читает из коммита а не из рабочего дерева`() {
+        val root = Files.createTempDirectory("aide-tracked-")
+        try {
+            GitCliFixture.createEmptyRepo(root)
+            root.resolve("src/Login.kt").apply { parent?.createDirectories() }.writeText("class Login\n")
+            GitCliFixture.run(listOf("git", "add", "."), root)
+            GitCliFixture.run(listOf("git", "commit", "-m", "коммит"), root)
+            val head = GitCliFixture.headHash(root)
+            root.resolve("src/Login.kt").writeText("class Modified\n")
+
+            JGitRepository.open(root).use {
+                val sources = it.changeSets.trackedSources(head)
+
+                assertEquals("class Login\n", sources["src/Login.kt"], "содержимое из коммита, не из дерева")
+            }
+        } finally {
+            root.toFile().deleteRecursively()
         }
     }
 }
