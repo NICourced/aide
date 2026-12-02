@@ -1,0 +1,7 @@
+-- Таблица ручных переопределений семантической группы пакета по задаче (T-1.27).
+-- Ключ — задача, а не ревизия: новая ревизия пакета наследует переопределение.
+CREATE TABLE packetGroupOverride (
+    task_id TEXT PRIMARY KEY,
+    group_label TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);

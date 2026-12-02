@@ -11,7 +11,8 @@ import dev.aide.domain.FileChangeKind
 import dev.aide.domain.Hunk
 import dev.aide.domain.HunkExplanation
 import dev.aide.domain.HunkId
-import dev.aide.agent.ports.HunkExplanations
+import dev.aide.agent.ports.PacketExplanations
+import dev.aide.agent.ports.PacketExplanation
 import dev.aide.domain.HunkKind
 import dev.aide.domain.HunkLine
 import dev.aide.domain.HunkRisk
@@ -55,6 +56,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.Instant
@@ -65,6 +67,7 @@ import kotlinx.datetime.Instant
  * Проверяет, что пакет собирается из git-diff и неприменённых предложений,
  * сохраняется в базу и рассылается событие.
  */
+@Suppress("LargeClass")
 class ChangePacketAssemblerTest {
 
     private val repo = dev.aide.host.workspace.TempRepoFixture()
@@ -382,15 +385,17 @@ class ChangePacketAssemblerTest {
         val task = task(baseBranch = "master", branch = taskBranch)
         val run = run(task.id)
         val hunkId = HunkId("src/Login.kt:1-1")
-        val explainer = HunkExplanations { _, _, files ->
-            mapOf(
-                hunkId to HunkExplanation(
-                    what = "Заменил параметр",
-                    why = "Добавить scope",
-                ),
-            ) + files.flatMap { it.hunks }.filter { it.id != hunkId }.associate {
-                it.id to HunkExplanation(what = "другое", why = "причина")
-            }
+        val explainer = PacketExplanations { _, _, files ->
+            PacketExplanation(
+                mapOf(
+                    hunkId to HunkExplanation(
+                        what = "Заменил параметр",
+                        why = "Добавить scope",
+                    ),
+                ) + files.flatMap { it.hunks }.filter { it.id != hunkId }.associate {
+                    it.id to HunkExplanation(what = "другое", why = "причина")
+                }
+            )
         }
 
         val packet = assembler(explainer = explainer).publish(task, run)
@@ -399,6 +404,37 @@ class ChangePacketAssemblerTest {
         val hunk = file.hunks.single { it.id == hunkId }
         assertEquals("Заменил параметр", hunk.explanation?.what)
         assertEquals("Добавить scope", hunk.explanation?.why)
+    }
+
+    @Test
+    fun `semanticGroup от explainer'а попадает в пакет`() {
+        runBlocking {
+            val (root, _, taskBranch) = prepareRepo()
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+            val explainer = PacketExplanations { _, _, _ ->
+                PacketExplanation(emptyMap(), semanticGroup = "Авторизация")
+            }
+
+            val packet = assembler(explainer = explainer).publish(task, run)
+
+            assertEquals("Авторизация", packet.semanticGroup)
+        }
+    }
+
+    @Test
+    fun `explainer вернул null-метку — semanticGroup пакета null`() {
+        runBlocking {
+            val (root, _, taskBranch) = prepareRepo()
+            openWorkspace(root)
+            val task = task(baseBranch = "master", branch = taskBranch)
+            val run = run(task.id)
+
+            val packet = assembler().publish(task, run)
+
+            assertNull(packet.semanticGroup)
+        }
     }
 
     @Test
@@ -420,9 +456,9 @@ class ChangePacketAssemblerTest {
         val task = task(baseBranch = "master", branch = taskBranch)
         val run = run(task.id)
         var calls = 0
-        val explainer = HunkExplanations { _, _, _ ->
+        val explainer = PacketExplanations { _, _, _ ->
             calls++
-            emptyMap()
+            PacketExplanation(emptyMap())
         }
         val asm = assembler(explainer = explainer)
 
@@ -446,13 +482,15 @@ class ChangePacketAssemblerTest {
         openWorkspace(root)
         val task = task(baseBranch = "master", branch = taskBranch)
         val run = run(task.id)
-        val explainer = HunkExplanations { _, _, files ->
-            files.flatMap { it.hunks }.associate {
-                it.id to HunkExplanation(
-                    what = "что-${it.id.value}",
-                    why = "зачем-${it.id.value}",
-                )
-            }
+        val explainer = PacketExplanations { _, _, files ->
+            PacketExplanation(
+                files.flatMap { it.hunks }.associate {
+                    it.id to HunkExplanation(
+                        what = "что-${it.id.value}",
+                        why = "зачем-${it.id.value}",
+                    )
+                }
+            )
         }
 
         val packet = assembler(explainer = explainer).publish(task, run)
@@ -520,14 +558,16 @@ class ChangePacketAssemblerTest {
             val task = task(baseBranch = "master", branch = taskBranch)
             val run = run(task.id)
             val hunkId = HunkId("src/Login.kt:1-1")
-            val explainer = HunkExplanations { _, _, files ->
-                files.flatMap { it.hunks }.associate {
-                    it.id to HunkExplanation(
-                        what = "что",
-                        why = "зачем",
-                        relatedFiles = listOf("model/fake.kt"),
-                    )
-                }
+            val explainer = PacketExplanations { _, _, files ->
+                PacketExplanation(
+                    files.flatMap { it.hunks }.associate {
+                        it.id to HunkExplanation(
+                            what = "что",
+                            why = "зачем",
+                            relatedFiles = listOf("model/fake.kt"),
+                        )
+                    }
+                )
             }
 
             val packet = assembler(explainer = explainer).publish(task, run)
@@ -574,14 +614,16 @@ class ChangePacketAssemblerTest {
             val task = task(baseBranch = "master", branch = taskBranch)
             val run = run(task.id)
             val hunkId = HunkId("src/Login.kt:1-1")
-            val explainer = HunkExplanations { _, _, files ->
-                files.flatMap { it.hunks }.associate {
-                    it.id to HunkExplanation(
-                        what = "что",
-                        why = "зачем",
-                        risks = listOf(HunkRisk.DEFAULT_BEHAVIOR),
-                    )
-                }
+            val explainer = PacketExplanations { _, _, files ->
+                PacketExplanation(
+                    files.flatMap { it.hunks }.associate {
+                        it.id to HunkExplanation(
+                            what = "что",
+                            why = "зачем",
+                            risks = listOf(HunkRisk.DEFAULT_BEHAVIOR),
+                        )
+                    }
+                )
             }
 
             val packet = assembler(explainer = explainer).publish(task, run)
@@ -599,14 +641,16 @@ class ChangePacketAssemblerTest {
             val task = task(baseBranch = "master", branch = taskBranch)
             val run = run(task.id)
             val hunkId = HunkId("src/Login.kt:1-1")
-            val explainer = HunkExplanations { _, _, files ->
-                files.flatMap { it.hunks }.associate {
-                    it.id to HunkExplanation(
-                        what = "что",
-                        why = "зачем",
-                        risks = listOf(HunkRisk.DATABASE_SCHEMA),
-                    )
-                }
+            val explainer = PacketExplanations { _, _, files ->
+                PacketExplanation(
+                    files.flatMap { it.hunks }.associate {
+                        it.id to HunkExplanation(
+                            what = "что",
+                            why = "зачем",
+                            risks = listOf(HunkRisk.DATABASE_SCHEMA),
+                        )
+                    }
+                )
             }
 
             val packet = assembler(explainer = explainer).publish(task, run)
@@ -629,7 +673,7 @@ class ChangePacketAssemblerTest {
     private fun assembler(
         sessions: ClientSessions = this.sessions,
         clock: () -> Instant = fixedClock(),
-        explainer: HunkExplanations = HunkExplanations { _, _, _ -> emptyMap() },
+        explainer: PacketExplanations = PacketExplanations { _, _, _ -> PacketExplanation(emptyMap()) },
     ): ChangePacketAssembler = ChangePacketAssembler(
         workspaces = workspaces,
         store = store,

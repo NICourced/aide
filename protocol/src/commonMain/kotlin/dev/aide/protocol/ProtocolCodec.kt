@@ -60,6 +60,7 @@ object ClientMessageType {
     const val SNAPSHOT_LIST = "snapshotList"
     const val SNAPSHOT_PREVIEW_REQUEST = "snapshotPreviewRequest"
     const val SNAPSHOT_REVERT = "snapshotRevert"
+    const val SET_PACKET_GROUP = "setPacketGroup"
 }
 
 /** Имена типов сообщений хоста. */
@@ -89,6 +90,7 @@ object HostMessageType {
     const val SNAPSHOT_LIST_RESPONSE = "snapshotListResponse"
     const val SNAPSHOT_PREVIEW_RESPONSE = "snapshotPreviewResponse"
     const val SNAPSHOT_REVERTED = "snapshotReverted"
+    const val PACKET_GROUP_SET = "packetGroupSet"
 }
 
 /**
@@ -133,6 +135,8 @@ object ProtocolCodec {
 
         is ClientMessage.SnapshotList, is ClientMessage.SnapshotPreviewRequest,
         is ClientMessage.SnapshotRevert -> encodeSnapshots(message)
+
+        is ClientMessage.SetPacketGroup -> encodeAgent(message)
     }
 
     /** Кодирует сообщение хоста; полнота таблицы гарантируется исчерпывающим `when`. */
@@ -155,6 +159,8 @@ object ProtocolCodec {
 
         is HostMessage.SnapshotListResponse, is HostMessage.SnapshotPreviewResponse,
         is HostMessage.SnapshotReverted -> encodeSnapshots(message)
+
+        is HostMessage.PacketGroupSet -> encodeAgent(message)
     }
 
     fun decodeClientMessage(bytes: ByteArray): DecodeResult<ClientMessage> {
@@ -294,6 +300,9 @@ private fun encodeAgent(message: ClientMessage): ByteArray = when (message) {
     is ClientMessage.PendingApprovals ->
         envelope(ClientMessageType.PENDING_APPROVALS, ClientMessage.PendingApprovals.serializer(), message)
 
+    is ClientMessage.SetPacketGroup ->
+        envelope(ClientMessageType.SET_PACKET_GROUP, ClientMessage.SetPacketGroup.serializer(), message)
+
     else -> wrongGroup(message)
 }
 
@@ -320,6 +329,9 @@ private fun encodeAgent(message: HostMessage): ByteArray = when (message) {
             message,
         )
 
+    is HostMessage.PacketGroupSet ->
+        envelope(HostMessageType.PACKET_GROUP_SET, HostMessage.PacketGroupSet.serializer(), message)
+
     else -> wrongGroup(message)
 }
 
@@ -330,6 +342,7 @@ private fun decodeAgentClient(env: WireEnvelope): DecodeResult<ClientMessage>? =
     ClientMessageType.PLAN_DECISION -> decode(env, ClientMessage.PlanDecision.serializer())
     ClientMessageType.APPROVAL_ANSWER -> decode(env, ClientMessage.ApprovalAnswer.serializer())
     ClientMessageType.PENDING_APPROVALS -> decode(env, ClientMessage.PendingApprovals.serializer())
+    ClientMessageType.SET_PACKET_GROUP -> decode(env, ClientMessage.SetPacketGroup.serializer())
     else -> null
 }
 
@@ -340,6 +353,7 @@ private fun decodeAgentHost(env: WireEnvelope): DecodeResult<HostMessage>? = whe
     HostMessageType.PLAN_DECIDED -> decode(env, HostMessage.PlanDecided.serializer())
     HostMessageType.APPROVAL_ANSWERED -> decode(env, HostMessage.ApprovalAnswered.serializer())
     HostMessageType.PENDING_APPROVALS_SNAPSHOT -> decode(env, HostMessage.PendingApprovalsSnapshot.serializer())
+    HostMessageType.PACKET_GROUP_SET -> decode(env, HostMessage.PacketGroupSet.serializer())
     else -> null
 }
 

@@ -152,6 +152,23 @@ class DomainRoundTripTest {
     }
 
     @Test
+    fun `ChangePacket с семантической группой переживает round-trip`() {
+        val packet = DomainFixtures.packet.copy(semanticGroup = "Авторизация")
+        val decoded = roundTrip(packet)
+        assertEquals(packet, decoded)
+        assertEquals("Авторизация", decoded.semanticGroup)
+    }
+
+    @Test
+    fun `ChangePacket без поля semanticGroup декодируется с null`() {
+        val bytes = cbor.encodeToByteArray(
+            rawPacket(risk = DomainFixtures.packet.risk, files = DomainFixtures.packet.files),
+        )
+        val decoded = cbor.decodeFromByteArray<ChangePacket>(bytes)
+        assertNull(decoded.semanticGroup)
+    }
+
+    @Test
     fun `ChangePacket без файлов переживает round-trip`() {
         val decoded = roundTrip(DomainFixtures.emptyPacket)
         assertTrue(decoded.files.isEmpty())

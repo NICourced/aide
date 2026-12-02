@@ -32,6 +32,7 @@ import dev.aide.fixtures.StageFixtures
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
 import kotlinx.coroutines.CancellationException
@@ -45,10 +46,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.datetime.Instant
 
 /**
- * Построение объяснений hunk'ов через модель (T-1.25).
+ * Построение объяснений hunk'ов и семантической группы пакета через модель (T-1.25, T-1.27).
  *
  * Проверяет промпт, разбор ответа, отказоустойчивость, обрезку длинных hunk'ов,
- * порционные запросы и отмену.
+ * порционные запросы, отмену и извлечение группы пакета.
  */
 class ModelHunkExplainerTest {
 
@@ -110,14 +111,16 @@ class ModelHunkExplainerTest {
                     "h-1" to ("Заменил a" to "Нужна буква a"),
                     "h-2" to ("Заменил b" to "Нужна буква b"),
                 ),
+                group = "Авторизация",
             ),
         )
 
         val result = explainer(client).explain(task, run, files)
 
-        assertEquals(2, result.size)
-        assertEquals("Заменил a", result[h1.id]?.what)
-        assertEquals("Нужна буква b", result[h2.id]?.why)
+        assertEquals(2, result.hunks.size)
+        assertEquals("Заменил a", result.hunks[h1.id]?.what)
+        assertEquals("Нужна буква b", result.hunks[h2.id]?.why)
+        assertEquals("Авторизация", result.semanticGroup)
     }
 
     @Test
@@ -128,12 +131,15 @@ class ModelHunkExplainerTest {
         val response = LlmResponse.Text(
             text = """
                 ```json
-                [
-                  {"id": "h-1", "what": "Первый", "why": "Один"},
-                  {"id": "unknown", "what": "Лишний", "why": "Нет"},
-                  {"id": "h-2", "what": "", "why": "Пустой what"},
-                  {"id": "h-2", "what": "Второй", "why": "Два"}
-                ]
+                {
+                  "group": "Сеть",
+                  "explanations": [
+                    {"id": "h-1", "what": "Первый", "why": "Один"},
+                    {"id": "unknown", "what": "Лишний", "why": "Нет"},
+                    {"id": "h-2", "what": "", "why": "Пустой what"},
+                    {"id": "h-2", "what": "Второй", "why": "Два"}
+                  ]
+                }
                 ```
             """.trimIndent(),
             cost = Cost(),
@@ -142,9 +148,10 @@ class ModelHunkExplainerTest {
 
         val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-        assertEquals(2, result.size)
-        assertEquals("Первый", result[h1.id]?.what)
-        assertEquals("Второй", result[h2.id]?.what)
+        assertEquals(2, result.hunks.size)
+        assertEquals("Первый", result.hunks[h1.id]?.what)
+        assertEquals("Второй", result.hunks[h2.id]?.what)
+        assertEquals("Сеть", result.semanticGroup)
     }
 
     @Test
@@ -155,7 +162,7 @@ class ModelHunkExplainerTest {
             text = """
                 Ложный массив: [один]
                 ```JSON
-                [{"id": "h-1", "what": "Что", "why": "Потому"}]
+                {"group": "Авторизация", "explanations": [{"id": "h-1", "what": "Что", "why": "Потому"}]}
                 ```
             """.trimIndent(),
             cost = Cost(),
@@ -164,8 +171,9 @@ class ModelHunkExplainerTest {
 
         val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-        assertEquals("Что", result[h1.id]?.what)
-        assertEquals("Потому", result[h1.id]?.why)
+        assertEquals("Что", result.hunks[h1.id]?.what)
+        assertEquals("Потому", result.hunks[h1.id]?.why)
+        assertEquals("Авторизация", result.semanticGroup)
     }
 
     @Test
@@ -173,15 +181,15 @@ class ModelHunkExplainerTest {
         val h1 = hunk("h-1", "src/A.kt", listOf("a"))
         val files = listOf(fileWithHunks(h1))
         val response = LlmResponse.Text(
-            text = """[{ "ID": "h-1", "WHAT": "Что", "WHY": "Потому" }]""",
+            text = """{"explanations": [{ "ID": "h-1", "WHAT": "Что", "WHY": "Потому" }]}""",
             cost = Cost(),
             elapsedMillis = 1,
         )
 
         val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-        assertEquals("Что", result[h1.id]?.what)
-        assertEquals("Потому", result[h1.id]?.why)
+        assertEquals("Что", result.hunks[h1.id]?.what)
+        assertEquals("Потому", result.hunks[h1.id]?.why)
     }
 
     @Test
@@ -190,32 +198,35 @@ class ModelHunkExplainerTest {
         val h2 = hunk("h-2", "src/B.kt", listOf("b"))
         val files = listOf(fileWithHunks(h1, h2))
         val response = LlmResponse.Text(
-            text = "[\n" +
-                "  {\"id\": \"h-1\", \"what\": \"array] closes\", \"why\": \"потому что ]\"},\n" +
-                "  {\"id\": \"h-2\", \"what\": \"second\", \"why\": \"value\"}\n" +
-                "]\n" +
-                "]\n" +
-                "Примечание: ]",
+            text = """{
+              "explanations": [
+                {"id": "h-1", "what": "array] closes", "why": "потому что ]"},
+                {"id": "h-2", "what": "second", "why": "value"}
+              ]
+            }
+            ]
+            Примечание: ]""",
             cost = Cost(),
             elapsedMillis = 1,
         )
 
         val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-        assertEquals(2, result.size)
-        assertEquals("array] closes", result[h1.id]?.what)
-        assertEquals("потому что ]", result[h1.id]?.why)
-        assertEquals("second", result[h2.id]?.what)
+        assertEquals(2, result.hunks.size)
+        assertEquals("array] closes", result.hunks[h1.id]?.what)
+        assertEquals("потому что ]", result.hunks[h1.id]?.why)
+        assertEquals("second", result.hunks[h2.id]?.what)
     }
 
     @Test
-    fun `не-JSON ответ даёт пустую map без исключения`() = runBlocking {
+    fun `не-JSON ответ даёт пустой результат без исключения`() = runBlocking {
         val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
         val client = RecordingLlmClient(LlmResponse.Text(text = "Просто текст", cost = Cost(), elapsedMillis = 1))
 
         val result = explainer(client).explain(task, run, files)
 
-        assertTrue(result.isEmpty())
+        assertTrue(result.hunks.isEmpty())
+        assertNull(result.semanticGroup)
     }
 
     @Test
@@ -223,35 +234,36 @@ class ModelHunkExplainerTest {
         val h1 = hunk("h-1", "src/A.kt", listOf("a"))
         val files = listOf(fileWithHunks(h1))
         val response = LlmResponse.Text(
-            text = """[{ "id": "h-1", "what": "Что", "why": null }]""",
+            text = """{"explanations": [{ "id": "h-1", "what": "Что", "why": null }]}""",
             cost = Cost(),
             elapsedMillis = 1,
         )
 
         val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-        assertTrue(result.isEmpty())
+        assertTrue(result.hunks.isEmpty())
     }
 
     @Test
-    fun `LlmResponse Error даёт пустую map`() = runBlocking {
+    fun `LlmResponse Error даёт пустой результат`() = runBlocking {
         val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
         val client = RecordingLlmClient(LlmResponse.Error(LlmErrorKind.REQUEST_FAILED))
 
         val result = explainer(client).explain(task, run, files)
 
-        assertTrue(result.isEmpty())
+        assertTrue(result.hunks.isEmpty())
+        assertNull(result.semanticGroup)
     }
 
     @Test
-    fun `Result failure от провайдера даёт пустую map без вызова клиента`() = runBlocking {
+    fun `Result failure от провайдера даёт пустой результат без вызова клиента`() = runBlocking {
         val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
         val client = RecordingLlmClient(jsonResponse(mapOf("h-1" to ("x" to "y"))))
         val provider = ModelProvider { Result.failure(IllegalStateException("не настроена")) }
 
         val result = ModelHunkExplainer(models = provider).explain(task, run, files)
 
-        assertTrue(result.isEmpty())
+        assertTrue(result.hunks.isEmpty())
         assertEquals(0, client.requests.size, "клиент не вызывался")
     }
 
@@ -285,9 +297,9 @@ class ModelHunkExplainerTest {
         val result = explainer(client, budgetChars = 500).explain(task, run, files)
 
         assertTrue(calls > 1, "запросов больше одного")
-        assertEquals(3, result.size)
+        assertEquals(3, result.hunks.size)
         hunks.forEach { hunk ->
-            assertEquals("what-${hunk.id.value}", result[hunk.id]?.what)
+            assertEquals("what-${hunk.id.value}", result.hunks[hunk.id]?.what)
         }
     }
 
@@ -299,11 +311,8 @@ class ModelHunkExplainerTest {
         val client = object : LlmClient {
             override suspend fun complete(request: LlmRequest): LlmResponse {
                 suspended.complete(Unit)
-                // Настоящая suspension-точка. Отмена родителя не прерывает await(),
-                // потому что клиент выполняется в NonCancellable; поэтому ensureActive()
-                // после complete() — единственное место, где отмена пробрасывается наружу.
                 withContext(NonCancellable) { finish.await() }
-                return LlmResponse.Text(text = "[]", cost = Cost(), elapsedMillis = 1)
+                return LlmResponse.Text(text = "{}", cost = Cost(), elapsedMillis = 1)
             }
         }
         val explainer = explainer(client)
@@ -316,9 +325,9 @@ class ModelHunkExplainerTest {
                 exception = error
             }
         }
-        suspended.await() // корутина вошла в complete() и висит на await()
+        suspended.await()
         job.cancel()
-        finish.complete(Unit) // возобновляем клиента после отмены job
+        finish.complete(Unit)
         job.join()
         assertNotNull(exception, "отмена проброшена")
         Unit
@@ -334,7 +343,7 @@ class ModelHunkExplainerTest {
 
         val result = explainer(client).explain(task, run, packet.files)
 
-        val explanations = packet.files.flatMap { it.hunks }.mapNotNull { result[it.id] }
+        val explanations = packet.files.flatMap { it.hunks }.mapNotNull { result.hunks[it.id] }
         assertEquals(20, explanations.size, "все 20 hunk'ов объяснены")
         val whats = explanations.map { it.what }.toSet()
         val whys = explanations.map { it.why }.toSet()
@@ -349,7 +358,7 @@ class ModelHunkExplainerTest {
             val files = listOf(fileWithHunks(h1))
             val response = LlmResponse.Text(
                 text = """
-                    [{ "id": "h-1", "what": "Что", "why": "Потому", "risks": ["default_behavior", "PUBLIC_API"] }]
+                    {"explanations": [{ "id": "h-1", "what": "Что", "why": "Потому", "risks": ["default_behavior", "PUBLIC_API"] }]}
                 """.trimIndent(),
                 cost = Cost(),
                 elapsedMillis = 1,
@@ -357,7 +366,7 @@ class ModelHunkExplainerTest {
 
             val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-            val risks = result[h1.id]?.risks
+            val risks = result.hunks[h1.id]?.risks
             assertEquals(listOf(HunkRisk.DEFAULT_BEHAVIOR, HunkRisk.PUBLIC_API), risks)
         }
     }
@@ -369,7 +378,7 @@ class ModelHunkExplainerTest {
             val files = listOf(fileWithHunks(h1))
             val response = LlmResponse.Text(
                 text = """
-                    [{ "id": "h-1", "what": "Что", "why": "Потому", "risks": ["DEFAULT_BEHAVIOR", "BOGUS", " permissions "] }]
+                    {"explanations": [{ "id": "h-1", "what": "Что", "why": "Потому", "risks": ["DEFAULT_BEHAVIOR", "BOGUS", " permissions "] }]}
                 """.trimIndent(),
                 cost = Cost(),
                 elapsedMillis = 1,
@@ -377,7 +386,110 @@ class ModelHunkExplainerTest {
 
             val result = explainer(RecordingLlmClient(response)).explain(task, run, files)
 
-            assertEquals(listOf(HunkRisk.DEFAULT_BEHAVIOR), result[h1.id]?.risks)
+            assertEquals(listOf(HunkRisk.DEFAULT_BEHAVIOR), result.hunks[h1.id]?.risks)
+        }
+    }
+
+    @Test
+    fun `группа пакета из ответа модели попадает в результат`() {
+        runBlocking {
+            val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
+            val client = RecordingLlmClient(
+                jsonResponse(mapOf("h-1" to ("Что" to "Зачем")), group = "Авторизация"),
+            )
+
+            val result = explainer(client).explain(task, run, files)
+
+            assertEquals("Авторизация", result.semanticGroup)
+        }
+    }
+
+    @Test
+    fun `пустая группа в ответе даёт null`() {
+        runBlocking {
+            val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
+            val client = RecordingLlmClient(
+                jsonResponse(mapOf("h-1" to ("Что" to "Зачем")), group = ""),
+            )
+
+            val result = explainer(client).explain(task, run, files)
+
+            assertNull(result.semanticGroup)
+        }
+    }
+
+    @Test
+    fun `50-символьная группа отбрасывается`() {
+        runBlocking {
+            val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
+            val client = RecordingLlmClient(
+                jsonResponse(mapOf("h-1" to ("Что" to "Зачем")), group = "а".repeat(50)),
+            )
+
+            val result = explainer(client).explain(task, run, files)
+
+            assertNull(result.semanticGroup)
+        }
+    }
+
+    @Test
+    fun `мусорная группа отбрасывается`() {
+        runBlocking {
+            val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
+            val client = RecordingLlmClient(
+                jsonResponse(mapOf("h-1" to ("Что" to "Зачем")), group = "   !!!   "),
+            )
+
+            val result = explainer(client).explain(task, run, files)
+
+            assertNull(result.semanticGroup)
+        }
+    }
+
+    @Test
+    fun `при порционной отправке берётся первая непустая нормализованная группа`() {
+        runBlocking {
+            val hunks = (1..3).map { index ->
+                hunk("h-$index", "src/F.kt", listOf("x".repeat(400)))
+            }
+            val files = listOf(fileWithHunks(*hunks.toTypedArray()))
+            var calls = 0
+            val client = RequestAwareLlmClient { _ ->
+                calls++
+                when (calls) {
+                    1 -> jsonResponse(
+                        hunks.associate { it.id.value to ("что-${it.id.value}" to "зачем-${it.id.value}") },
+                        group = "",
+                    )
+
+                    2 -> jsonResponse(
+                        hunks.associate { it.id.value to ("что-${it.id.value}" to "зачем-${it.id.value}") },
+                        group = "Сеть",
+                    )
+
+                    else -> jsonResponse(emptyMap(), group = "Поздняя")
+                }
+            }
+
+            val result = explainer(client, budgetChars = 500).explain(task, run, files)
+
+            assertTrue(calls > 1, "запросов больше одного")
+            assertEquals("Сеть", result.semanticGroup)
+        }
+    }
+
+    @Test
+    fun `группа без explanations даёт пустые объяснения но не null группу`() {
+        runBlocking {
+            val files = listOf(fileWithHunks(hunk("h-1", "src/A.kt", listOf("a"))))
+            val client = RecordingLlmClient(
+                LlmResponse.Text(text = """{"group": "Авторизация"}""", cost = Cost(), elapsedMillis = 1),
+            )
+
+            val result = explainer(client).explain(task, run, files)
+
+            assertEquals("Авторизация", result.semanticGroup)
+            assertTrue(result.hunks.isEmpty())
         }
     }
 
@@ -418,7 +530,10 @@ class ModelHunkExplainerTest {
         removedLines = 0,
     )
 
-    private fun jsonResponse(values: Map<String, Pair<String, String>>): LlmResponse.Text {
+    private fun jsonResponse(
+        values: Map<String, Pair<String, String>>,
+        group: String = "",
+    ): LlmResponse.Text {
         val array = values.entries.joinToString(
             prefix = "[",
             postfix = "]",
@@ -426,7 +541,11 @@ class ModelHunkExplainerTest {
         ) { (id, pair) ->
             """{"id": "$id", "what": "${pair.first}", "why": "${pair.second}"}"""
         }
-        return LlmResponse.Text(text = array, cost = Cost(), elapsedMillis = 1)
+        return LlmResponse.Text(
+            text = """{"group": "$group", "explanations": $array}""",
+            cost = Cost(),
+            elapsedMillis = 1,
+        )
     }
 
     private fun extractIds(request: LlmRequest): List<String> {

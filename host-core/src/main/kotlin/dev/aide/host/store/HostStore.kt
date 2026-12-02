@@ -38,6 +38,9 @@ class HostStore internal constructor(
     /** Неизменяемые пакеты изменений для ревью (T-1.24). */
     val packets: ChangePacketStore = ChangePacketStore(database)
 
+    /** Ручные переопределения семантической группы пакета по задаче (T-1.27). */
+    val packetGroupOverrides: PacketGroupOverrideStore = PacketGroupOverrideStore(database)
+
     /** Права на инструменты. */
     val permissions: PermissionStore = PermissionStore(database)
 

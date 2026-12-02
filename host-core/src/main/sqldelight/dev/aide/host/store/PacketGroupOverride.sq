@@ -1,0 +1,18 @@
+CREATE TABLE packetGroupOverride (
+    task_id TEXT PRIMARY KEY,
+    group_label TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+insertOrReplace:
+INSERT OR REPLACE INTO packetGroupOverride(task_id, group_label, updated_at)
+VALUES (?, ?, ?);
+
+byTask:
+SELECT * FROM packetGroupOverride WHERE task_id = ?;
+
+all:
+SELECT * FROM packetGroupOverride ORDER BY updated_at DESC, task_id;
+
+delete:
+DELETE FROM packetGroupOverride WHERE task_id = ?;

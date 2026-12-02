@@ -24,7 +24,7 @@ class ClientMessageRouter(
 
     override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
         is ClientMessage.PostTask, is ClientMessage.AgentStatus, is ClientMessage.RunControl,
-        is ClientMessage.PlanDecision -> agent.handle(message)
+        is ClientMessage.PlanDecision, is ClientMessage.SetPacketGroup -> agent.handle(message)
 
         is ClientMessage.ApprovalAnswer, is ClientMessage.PendingApprovals -> approvals.handle(message)
 

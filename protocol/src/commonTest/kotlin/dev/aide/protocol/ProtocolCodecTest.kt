@@ -304,6 +304,8 @@ class ProtocolCodecTest {
                 SnapshotRef("refs/ai/snap/1-before-agent-step"),
                 expectedHead = "abc123def456",
             ),
+            ClientMessage.SetPacketGroup(requestId, TaskId("t-1"), "Авторизация"),
+            ClientMessage.SetPacketGroup(requestId, TaskId("t-1"), null),
         )
         messages.forEach { message ->
             assertEquals(message, clientMessage(ProtocolCodec.encode(message)))
@@ -315,6 +317,20 @@ class ProtocolCodecTest {
         hostMessages().forEach { message ->
             assertEquals(message, hostMessage(ProtocolCodec.encode(message)))
         }
+    }
+
+    @Test
+    fun `AgentSnapshot сохраняет переопределения групп при round-trip`() {
+        val message = HostMessage.AgentSnapshot(
+            requestId,
+            runs = emptyList(),
+            tasks = emptyList(),
+            packets = emptyList(),
+            groupOverrides = mapOf("t-1" to "Авторизация"),
+        )
+        val decoded = hostMessage(ProtocolCodec.encode(message))
+        assertEquals(message, decoded)
+        assertEquals(mapOf("t-1" to "Авторизация"), assertIs<HostMessage.AgentSnapshot>(decoded).groupOverrides)
     }
 
     private fun hostMessages(): List<HostMessage> {
@@ -352,6 +368,13 @@ class ProtocolCodecTest {
             HostMessage.Incompatible(IncompatibilityReason.HOST_OUTDATED, ProtocolVersion(2, 0)),
             HostMessage.TaskPosted(requestId, TaskId("t-1")),
             HostMessage.AgentSnapshot(requestId, listOf(agentRun()), listOf(task()), listOf(changePacket())),
+            HostMessage.AgentSnapshot(
+                requestId,
+                runs = emptyList(),
+                tasks = emptyList(),
+                packets = emptyList(),
+                groupOverrides = mapOf("t-1" to "Авторизация"),
+            ),
             HostMessage.RunControlled(requestId, RunId("r-1")),
             HostMessage.PlanDecided(requestId, RunId("r-1")),
             HostMessage.AgentConfigSnapshot(requestId, agentConfig(), listOf(catalogEntry())),
@@ -372,29 +395,34 @@ class ProtocolCodecTest {
             HostMessage.Event(HostEvent.ToolCallRecorded(toolCall())),
             HostMessage.Event(HostEvent.ChangePacketRecorded(changePacket())),
             HostMessage.Event(HostEvent.HostShuttingDown),
-            HostMessage.ToolCallPage(
-                requestId = requestId,
-                scope = ToolCallScope.Run(RunId("r-1")),
-                calls = listOf(ToolCallSummary.of(toolCall())),
-                nextCursor = ToolCallCursor(toolCallAt, ToolCallId("tc-1")),
-                hasMore = true,
-                tools = listOf("read_file"),
-            ),
-            HostMessage.ToolCallPage(
-                requestId,
-                ToolCallScope.Task(TaskId("t-1")),
-                tool = "write_file",
-                calls = emptyList(),
-                nextCursor = null,
-                hasMore = false,
-                tools = listOf("write_file"),
-            ),
+        ) + toolCallPageMessages() + listOf(
             HostMessage.ToolCallContent(requestId, toolCall()),
             HostMessage.ApprovalAnswered(requestId, RunId("r-1"), ToolCallId("tc-1")),
             HostMessage.PendingApprovalsSnapshot(requestId, emptyList()),
             HostMessage.PendingApprovalsSnapshot(requestId, listOf(approvalRequest())),
+            HostMessage.PacketGroupSet(requestId, TaskId("t-1")),
         ) + hostSnapshotMessages()
     }
+
+    private fun toolCallPageMessages(): List<HostMessage> = listOf(
+        HostMessage.ToolCallPage(
+            requestId = requestId,
+            scope = ToolCallScope.Run(RunId("r-1")),
+            calls = listOf(ToolCallSummary.of(toolCall())),
+            nextCursor = ToolCallCursor(toolCallAt, ToolCallId("tc-1")),
+            hasMore = true,
+            tools = listOf("read_file"),
+        ),
+        HostMessage.ToolCallPage(
+            requestId,
+            ToolCallScope.Task(TaskId("t-1")),
+            tool = "write_file",
+            calls = emptyList(),
+            nextCursor = null,
+            hasMore = false,
+            tools = listOf("write_file"),
+        ),
+    )
 
     private fun diffContextResponse(): HostMessage.DiffContextResponse = HostMessage.DiffContextResponse(
         requestId,
@@ -532,6 +560,7 @@ class ProtocolCodecTest {
             ProtocolError.SnapshotRollbackRejected(SnapshotRollbackRejection.DIRTY_WORKTREE),
             ProtocolError.SnapshotRollbackRejected(SnapshotRollbackRejection.ACTIVE_RUN),
             ProtocolError.InvalidDiffRange(startLine = 0, lineCount = 201),
+            ProtocolError.Invalid("группа не прошла нормализацию"),
         )
         errors.forEach { error ->
             val message = HostMessage.Failure(requestId, error)

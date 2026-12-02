@@ -1,8 +1,8 @@
 package dev.aide.host.packet
 
 import dev.aide.agent.ports.ChangePackets
-import dev.aide.agent.ports.HunkExplanations
 import dev.aide.agent.ports.PacketAssemblyException
+import dev.aide.agent.ports.PacketExplanations
 import dev.aide.domain.AgentRun
 import dev.aide.domain.ChangePacket
 import dev.aide.domain.ChangeProposal
@@ -30,20 +30,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.datetime.Instant
 
 /**
- * Сборка и сохранение неизменяемого пакета изменений после прогона (T-1.24, T-1.26).
+ * Сборка и сохранение неизменяемого пакета изменений после прогона (T-1.24, T-1.26, T-1.27).
  *
  * Пакет собирается из git-diff между базовой и задачной ветками и из очереди
  * неприменённых предложений по задаче. Доработка создаёт новую ревизию;
  * прежняя остаётся неизменной в базе.
  * Каждый hunk обогащается рисками (путь + мнение модели) и связанными файлами
- * по графу импортов.
+ * по графу импортов. Семантическая группа пакета берётся из explainer'а
+ * и сохраняется в поле [ChangePacket.semanticGroup].
  */
 class ChangePacketAssembler(
     private val workspaces: OpenWorkspaces,
     private val store: HostStore,
     private val sessions: ClientSessions,
     private val clock: () -> Instant,
-    private val explainer: HunkExplanations,
+    private val explainer: PacketExplanations,
     private val diffEngine: LineDiffEngine = LineDiffEngine(),
 ) : ChangePackets {
 
@@ -67,10 +68,10 @@ class ChangePacketAssembler(
         val diffFiles = changeSet.files.map { diffEngine.diff(it) }
         val proposals = store.proposals.byTask(task.id)
         val merged = mergeFiles(diffFiles, proposals)
-        val explanations = explainer.explain(task, run, merged)
+        val explanation = explainer.explain(task, run, merged)
         val trackedSources = opened.git.changeSets.trackedSources(changeSet.headCommit)
         val relations = importRelations(merged.map { it.path }, trackedSources)
-        val explainedFiles = enrichExplanations(merged, explanations, relations)
+        val explainedFiles = enrichExplanations(merged, explanation.hunks, relations)
 
         val risk = packetRisk(run, explainedFiles, proposals)
         val tests = packetTests(run)
@@ -88,6 +89,7 @@ class ChangePacketAssembler(
             branch = task.branch,
             baseCommit = changeSet.baseCommit,
             headCommit = changeSet.headCommit,
+            semanticGroup = explanation.semanticGroup,
             snapshotRef = run.snapshots.firstOrNull(),
             createdAt = clock(),
         )

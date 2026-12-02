@@ -240,6 +240,8 @@ internal fun ProtocolError.toScreenState(): ScreenState<Nothing> = when (this) {
 
     is ProtocolError.NotImplemented -> ScreenState.Failed(ScreenState.ErrorKind.OTHER, listOf(what))
 
+    is ProtocolError.Invalid -> ScreenState.Failed(ScreenState.ErrorKind.OTHER, listOf(reason))
+
     is ProtocolError.Internal -> ScreenState.Failed(ScreenState.ErrorKind.OTHER, listOf(message), detail)
 
     is ProtocolError.SnapshotRollbackRejected ->

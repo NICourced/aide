@@ -34,6 +34,8 @@ data class ChangePacket(
     val baseCommit: String? = null,
     /** HEAD коммит ветки задачи на момент сборки пакета (T-1.24). */
     val headCommit: String? = null,
+    /** Нормализованная семантическая группа, предложенная агентом (T-1.27); null — не классифицировано. */
+    val semanticGroup: String? = null,
     /** Момент сборки пакета. */
     val createdAt: Instant,
 ) {

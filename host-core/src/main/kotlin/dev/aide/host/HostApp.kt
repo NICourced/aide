@@ -14,7 +14,7 @@ import dev.aide.agent.ports.Snapshots
 import dev.aide.agent.ports.TaskBranches
 import dev.aide.agent.ports.WorkStash
 import dev.aide.agent.ports.ChangePackets
-import dev.aide.agent.ports.HunkExplanations
+import dev.aide.agent.ports.PacketExplanations
 import dev.aide.agent.ports.WorkspaceRestore
 import dev.aide.agent.provider.SecretStore
 import dev.aide.agent.tools.StepTools
@@ -179,14 +179,14 @@ object HostApp {
         single<StepCommits> { StepCommitGuard(workspaces = get()) }
         single { StashRecovery(stashes = get(), store = get(), events = ServerRunEventSink(get())) }
         single { stepToolsOf(get(), get(), get(), WorkspaceToolContext(get()), StepToolPorts(get(), get())) }
-        single<HunkExplanations> { ModelHunkExplainer(models = models) }
+        single<PacketExplanations> { ModelHunkExplainer(models = models) }
         single<ChangePackets> {
             ChangePacketAssembler(
                 workspaces = get(),
                 store = get<HostStore>(),
                 sessions = get(),
                 clock = Clock.System::now,
-                explainer = get<HunkExplanations>(),
+                explainer = get<PacketExplanations>(),
                 diffEngine = LineDiffEngine(),
             )
         }
@@ -215,6 +215,7 @@ object HostApp {
                 runs = get<HostStore>().runs,
                 tasks = get<HostStore>().tasks,
                 packets = get<HostStore>().packets,
+                packetGroupOverrides = get<HostStore>().packetGroupOverrides,
             )
         }
         handlersModule(storage, models)

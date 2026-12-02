@@ -399,6 +399,23 @@ sealed interface ClientMessage {
         /** Полный хеш текущего HEAD на момент предпросмотра. */
         val expectedHead: String,
     ) : ClientMessage, RequestIdCarrier
+
+    /**
+     * Задать или снять переопределение семантической группы пакета задачи (T-1.27).
+     *
+     * [group] = null снимает переопределение; не-null строка проходит нормализацию
+     * на стороне хоста, и мусор отклоняется типизированной ошибкой [ProtocolError.Invalid].
+     */
+    @Serializable
+    @SerialName("setPacketGroup")
+    data class SetPacketGroup(
+        /** Идентификатор запроса. */
+        override val requestId: RequestId,
+        /** Задача, чей пакет группируется. */
+        val taskId: TaskId,
+        /** Новая группа или null для снятия переопределения. */
+        val group: String?,
+    ) : ClientMessage, RequestIdCarrier
 }
 
 /** Сообщение хоста клиенту. */
@@ -507,6 +524,13 @@ sealed interface HostMessage {
         val tasks: List<Task>,
         /** Пакеты изменений в очереди ревью (T-1.24). */
         val packets: List<ChangePacket> = emptyList(),
+        /**
+         * Переопределения семантических групп пакетов (T-1.27).
+         *
+         * Ключ — [TaskId.value], значение — нормализованная группа. Аддитивное поле:
+         * старые клиенты декодируют пустую карту.
+         */
+        val groupOverrides: Map<String, String> = emptyMap(),
     ) : HostMessage, RequestIdCarrier
 
     /** Команда управления прогоном принята. */
@@ -710,5 +734,15 @@ sealed interface HostMessage {
         val ref: SnapshotRef,
         /** Полный хеш созданного обратного коммита. */
         val commit: String,
+    ) : HostMessage, RequestIdCarrier
+
+    /** Переопределение группы пакета сохранено (T-1.27). */
+    @Serializable
+    @SerialName("packetGroupSet")
+    data class PacketGroupSet(
+        /** Идентификатор запроса. */
+        override val requestId: RequestId,
+        /** Задача, чьё переопределение изменилось. */
+        val taskId: TaskId,
     ) : HostMessage, RequestIdCarrier
 }

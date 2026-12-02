@@ -3,7 +3,8 @@ package dev.aide.host.packet
 import dev.aide.agent.llm.LlmMessage
 import dev.aide.agent.llm.LlmRequest
 import dev.aide.agent.llm.LlmResponse
-import dev.aide.agent.ports.HunkExplanations
+import dev.aide.agent.ports.PacketExplanation
+import dev.aide.agent.ports.PacketExplanations
 import dev.aide.agent.provider.ConfiguredModel
 import dev.aide.agent.provider.ModelProvider
 import dev.aide.domain.AgentRun
@@ -14,35 +15,37 @@ import dev.aide.domain.HunkId
 import dev.aide.domain.HunkRisk
 import dev.aide.domain.LineKind
 import dev.aide.domain.Task
+import dev.aide.domain.normalizeGroupLabel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 
 /**
- * Реализация [HunkExplanations] через выбранную модель (T-1.25, T-1.26).
+ * Реализация [PacketExplanations] через выбранную модель (T-1.25, T-1.26, T-1.27).
  *
  * Один запрос на пакет (порциями при превышении бюджета), разбор JSON-ответа,
- * пропуск неизвестных id и битых элементов, деградация в пустую map без исключений.
- * Распознаёт риски hunk'а (HunkRisk) и возвращает их в объяснении.
+ * пропуск неизвестных id и битых элементов, деградация в пустой результат без исключений.
+ * Распознаёт риски hunk'а (HunkRisk), связанные файлы и предложенную семантическую группу пакета.
  */
 class ModelHunkExplainer(
     private val models: ModelProvider,
     private val budgetChars: Int = BUDGET_CHARS,
     private val maxLinesPerHunk: Int = MAX_LINES_PER_HUNK,
-) : HunkExplanations {
+) : PacketExplanations {
 
     private val logger = LoggerFactory.getLogger(ModelHunkExplainer::class.java)
 
-    override suspend fun explain(task: Task, run: AgentRun, files: List<FileChange>): Map<HunkId, HunkExplanation> {
+    override suspend fun explain(task: Task, run: AgentRun, files: List<FileChange>): PacketExplanation {
         currentCoroutineContext().ensureActive()
         val model = models.current().getOrElse { failure ->
             logger.info("объяснения hunk'ов не построены: модель не настроена ({})", failure)
-            return emptyMap()
+            return PacketExplanation(emptyMap())
         }
         return explainWithModel(model, task, run, files)
     }
@@ -52,20 +55,25 @@ class ModelHunkExplainer(
         task: Task,
         run: AgentRun,
         files: List<FileChange>,
-    ): Map<HunkId, HunkExplanation> {
+    ): PacketExplanation {
         val hunks = files.flatMap { it.hunks }
-        if (hunks.isEmpty()) return emptyMap()
+        if (hunks.isEmpty()) return PacketExplanation(emptyMap())
 
         val knownIds = hunks.map { it.id }.toSet()
         val context = taskContext(task, run)
         val result = mutableMapOf<HunkId, HunkExplanation>()
+        var semanticGroup: String? = null
 
         batches(hunks, context).forEach { batch ->
             currentCoroutineContext().ensureActive()
             val request = request(model.alias, context, batch)
             val response = model.client.complete(request)
             currentCoroutineContext().ensureActive()
-            result += parse(response, knownIds)
+            val parsed = parse(response, knownIds)
+            result += parsed.hunks
+            if (semanticGroup == null) {
+                semanticGroup = parsed.semanticGroup
+            }
             when (response) {
                 is LlmResponse.Error -> logger.info(
                     "вызов {} для объяснений hunk'ов завершился ошибкой: {}",
@@ -80,7 +88,7 @@ class ModelHunkExplainer(
                 )
             }
         }
-        return result
+        return PacketExplanation(result, semanticGroup)
     }
 
     private fun taskContext(task: Task, run: AgentRun): String = buildString {
@@ -150,31 +158,48 @@ class ModelHunkExplainer(
         )
     }
 
-    private fun parse(response: LlmResponse, knownIds: Set<HunkId>): Map<HunkId, HunkExplanation> = when (response) {
+    private fun parse(response: LlmResponse, knownIds: Set<HunkId>): PacketExplanation = when (response) {
         is LlmResponse.Error -> {
             logger.warn("модель не вернула объяснения hunk'ов: {}", response.kind)
-            emptyMap()
+            PacketExplanation(emptyMap())
         }
         is LlmResponse.Text -> parseText(response.text, knownIds)
     }
 
-    private fun parseText(text: String, knownIds: Set<HunkId>): Map<HunkId, HunkExplanation> {
-        val array = JsonExtractor.extractArray(text) ?: run {
-            logger.warn("ответ модели не содержит JSON-массива объяснений")
-            return emptyMap()
+    private fun parseText(text: String, knownIds: Set<HunkId>): PacketExplanation {
+        val root = JsonExtractor.extractRoot(text)
+        val group = (root as? JsonObject)?.let { obj ->
+            normalizeGroupLabel(JsonExtractor.stringField(obj, "group"))
         }
-        return buildMap {
-            array.forEach { element ->
-                if (element !is JsonObject) {
-                    logger.warn("пропущен не-объект в массиве объяснений")
-                    return@forEach
-                }
-                val parsed = JsonExtractor.parseObject(element, knownIds)
-                if (parsed == null) {
-                    logger.warn("пропущен битый или неизвестный элемент объяснения")
-                } else {
-                    put(parsed.first, parsed.second)
-                }
+        val array = when (root) {
+            is JsonArray -> root
+            is JsonObject -> JsonExtractor.arrayField(root, "explanations")
+            else -> null
+        }
+        return when {
+            root == null -> {
+                logger.warn("ответ модели не содержит JSON-объекта или массива объяснений")
+                PacketExplanation(emptyMap())
+            }
+            array == null -> {
+                logger.warn("ответ модели не содержит массива объяснений")
+                PacketExplanation(emptyMap(), group)
+            }
+            else -> PacketExplanation(parseHunkArray(array, knownIds), group)
+        }
+    }
+
+    private fun parseHunkArray(array: JsonArray, knownIds: Set<HunkId>): Map<HunkId, HunkExplanation> = buildMap {
+        array.forEach { element ->
+            if (element !is JsonObject) {
+                logger.warn("пропущен не-объект в массиве объяснений")
+                return@forEach
+            }
+            val parsed = JsonExtractor.parseObject(element, knownIds)
+            if (parsed == null) {
+                logger.warn("пропущен битый или неизвестный элемент объяснения")
+            } else {
+                put(parsed.first, parsed.second)
             }
         }
     }
@@ -186,11 +211,15 @@ class ModelHunkExplainer(
         private val USER_SUFFIX_LENGTH = USER_SUFFIX.length
         private const val SYSTEM_PROMPT =
             "Ты объясняешь отдельные блоки изменений в коде. Для каждого блока (hunk) " +
-                "напиши, что именно изменено и зачем, в контексте цели задачи. Ответ строго " +
-                "в формате JSON-массива объектов {\"id\": \"<hunk-id>\", \"what\": \"...\", " +
-                "\"why\": \"...\", \"risks\": [\"<risk>\"]} и ничего кроме. Поле risks " +
-                "опционально; допустимые значения: PUBLIC_API, DATABASE_SCHEMA, DEFAULT_BEHAVIOR, " +
-                "PERMISSIONS. Описывай только конкретный блок, не файл целиком."
+                "напиши, что именно изменено и зачем, в контексте цели задачи. Также выбери " +
+                "одну краткую семантическую группу для всего пакета изменений (например, " +
+                "«Авторизация», «Сетевой слой», «Тесты», «Рефакторинг») или оставь group пустым, " +
+                "если уверенности нет. Ответ строго в формате JSON-объекта " +
+                "{\"group\": \"<метка или пусто>\", \"explanations\": [...]} и ничего кроме. " +
+                "Каждый элемент explanations: {\"id\": \"<hunk-id>\", \"what\": \"...\", " +
+                "\"why\": \"...\", \"risks\": [\"<risk>\"]}. Поле risks опционально; " +
+                "допустимые значения: PUBLIC_API, DATABASE_SCHEMA, DEFAULT_BEHAVIOR, PERMISSIONS. " +
+                "Описывай только конкретный блок, не файл целиком."
     }
 }
 
@@ -198,12 +227,17 @@ private object JsonExtractor {
     private val JSON = Json { ignoreUnknownKeys = true }
     private val FENCE_REGEX = Regex("""```json\s*([\s\S]*?)\s*```""", RegexOption.IGNORE_CASE)
 
-    fun extractArray(text: String): JsonArray? {
+    fun extractRoot(text: String): JsonElement? {
         val fenced = FENCE_REGEX.find(text)?.groupValues?.get(1)
         val candidate = fenced ?: text
-        val arrayText = findTopLevelArray(candidate) ?: return null
+        val structure = when (candidate.trimStart().firstOrNull()) {
+            '{' -> findTopLevelStructure(candidate, '{', '}')
+            '[' -> findTopLevelStructure(candidate, '[', ']')
+            else -> findTopLevelStructure(candidate, '[', ']')
+                ?: findTopLevelStructure(candidate, '{', '}')
+        } ?: return null
         return try {
-            JSON.parseToJsonElement(arrayText) as? JsonArray
+            JSON.parseToJsonElement(structure)
         } catch (_: Exception) {
             null
         }
@@ -218,7 +252,11 @@ private object JsonExtractor {
             ?.takeIf { it in knownIds }
         val what = stringField(obj, "what")?.trim()?.takeIf { it.isNotEmpty() }
         val why = stringField(obj, "why")?.trim()?.takeIf { it.isNotEmpty() }
-        val risks = parseRisks(obj)
+        val risks = stringListField(obj, "risks")
+            ?.mapNotNull { raw ->
+                runCatching { HunkRisk.valueOf(raw.uppercase()) }.getOrNull()
+            }
+            ?: emptyList()
         return if (id != null && what != null && why != null) {
             id to HunkExplanation(what = what, why = why, risks = risks)
         } else {
@@ -226,33 +264,26 @@ private object JsonExtractor {
         }
     }
 
-    private fun parseRisks(obj: JsonObject): List<HunkRisk> =
-        stringListField(obj, "risks")
-            ?.mapNotNull { raw ->
-                runCatching { HunkRisk.valueOf(raw.uppercase()) }.getOrNull()
-            }
-            ?: emptyList()
-
-    private fun findTopLevelArray(text: String): String? {
+    private fun findTopLevelStructure(text: String, open: Char, close: Char): String? {
         var from = 0
         while (from < text.length) {
-            val start = text.indexOf('[', from)
+            val start = text.indexOf(open, from)
             if (start == -1) break
-            val end = scanArrayEnd(text, start)
+            val end = scanBracketsEnd(text, start, open, close)
             if (end != -1) return text.substring(start, end + 1)
             from = start + 1
         }
         return null
     }
 
-    private fun scanArrayEnd(text: String, start: Int): Int {
+    private fun scanBracketsEnd(text: String, start: Int, open: Char, close: Char): Int {
         var depth = 1
         var i = start + 1
         var end = -1
         while (i < text.length && depth > 0) {
             val step = when (text[i]) {
                 '"' -> skipStringStep(text, i, depth)
-                else -> advanceArrayDepth(text[i], depth, i, end)
+                else -> advanceBracketDepth(text[i], depth, i, end, open, close)
             }
             i = step.nextIndex
             depth = step.depth
@@ -261,11 +292,19 @@ private object JsonExtractor {
         return end
     }
 
-    private fun advanceArrayDepth(c: Char, depth: Int, index: Int, end: Int): ScanStep {
+    @Suppress("LongParameterList")
+    private fun advanceBracketDepth(
+        c: Char,
+        depth: Int,
+        index: Int,
+        end: Int,
+        open: Char,
+        close: Char,
+    ): ScanStep {
         var newDepth = depth
         var newEnd = end
-        if (c == '[') newDepth++
-        if (c == ']') {
+        if (c == open) newDepth++
+        if (c == close) {
             newDepth--
             if (newDepth == 0) newEnd = index
         }
@@ -289,7 +328,7 @@ private object JsonExtractor {
         return -1
     }
 
-    private fun stringField(obj: JsonObject, key: String): String? {
+    fun stringField(obj: JsonObject, key: String): String? {
         val value = obj.entries.find { it.key.equals(key, ignoreCase = true) }?.value
         return if (value is JsonNull) null else value?.jsonPrimitive?.content
     }
@@ -302,6 +341,11 @@ private object JsonExtractor {
             }
             else -> null
         }
+    }
+
+    fun arrayField(obj: JsonObject, key: String): JsonArray? {
+        val value = obj.entries.find { it.key.equals(key, ignoreCase = true) }?.value
+        return if (value is JsonNull) null else value as? JsonArray
     }
 
     private data class ScanStep(val nextIndex: Int, val depth: Int, val end: Int)
