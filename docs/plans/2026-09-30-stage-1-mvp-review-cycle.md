@@ -2287,6 +2287,38 @@ interface HunkExplanations {
 
 **Границы и долг.** Связи — свойство файла, hunk наследует связи файла (AST-уровень — этап 7). `package:foo/x/y.dart` разрешается в `lib/x/y.dart` для любого `foo` — в многопакетном Dart/Flutter-репозитории неточно, для MVP принято. Работа с настоящим LLM-провайдером не проверялась (скриптованный клиент; ручная проверка — T-1.54). Стоимость вызова объяснений не учитывается (долг T-1.25).
 
+### Задача 31: `T-1.27` Группировка пакетов по смыслу — 2д
+
+**Готово когда:** пакеты группируются по смыслу (Авторизация, Сетевой слой, Тесты, Рефакторинг и т. п.), по источнику и по статусу; группа, предложенная агентом, переопределяется пользователем вручную, и переопределение сохраняется; пакет без уверенной классификации попадает в группу «Прочее», а не в случайную (FR-INBOX-7, FR-INBOX-8). UI-группировка — волна C; здесь данные, классификация, переопределение, хранение и чистая функция группировки, которую возьмёт клиент.
+
+**Файлы и границы.**
+- `domain/.../ChangePacket.kt`: аддитивное `semanticGroup: String? = null` — нормализованная метка, предложенная агентом при сборке ревизии; `null` — «не классифицировано». Старые записи T-1.24…T-1.26 декодируются с `null`. Протокол остаётся 1.1.
+- `domain/.../PacketGroups.kt` (новый): единственное место, определяющее группировку.
+  - `const val FALLBACK_GROUP = "Прочее"`.
+  - `fun normalizeGroupLabel(raw: String?): String?` — trim, схлопывание внутренних пробелов, предел 40 символов, обязан быть хотя бы один буквенно-цифровой символ; иначе `null`. Чистая и детерминированная.
+  - `enum class GroupingMode { SEMANTIC, SOURCE, STATUS }`, `data class PacketGroup(name: String, packets: List<ChangePacket>)`.
+  - `fun groupPackets(packets: List<ChangePacket>, overrides: Map<String, String>, mode: GroupingMode): List<PacketGroup>` — ключи overrides — `taskId.value` (строки, чтобы не зависеть от сериализации value-класса как ключа карты в CBOR). Эффективная группа пакета: `overrides[taskId] ?: semanticGroup ?: FALLBACK_GROUP`; для SOURCE/STATUS группировка по `source`/`status` без overrides. Порядок детерминирован: группы по имени, «Прочее» — последней; пакеты внутри группы — как во входе.
+- `host-agent/.../ports/HunkExplanations.kt`: порт переименовывается в `PacketExplanations`, возвращаемый тип — `PacketExplanation(hunks: Map<HunkId, HunkExplanation>, semanticGroup: String?)` (оба — одним вызовом модели, второго запроса не добавляем). Контракт прежний: не бросать ничего, кроме `CancellationException`.
+- `host-core/.../packet/ModelHunkExplainer.kt`: запрос модели дополняется инструкцией вернуть пакетное поле `group` (строка или пусто, если уверенности нет); ответ разбирается через `normalizeGroupLabel`, мусор → `null`; при порционной отправке берётся первая непустая нормализованная метка по порядку порций (детерминированно). Имя класса не меняем, KDoc дополняем.
+- `host-core/.../packet/ChangePacketAssembler.kt`: `semanticGroup` из результата explainer'а попадает в пакет при сборке ревизии.
+- Хранение переопределений (host-core, база): миграция `5.sqm` + `PacketGroupOverride.sq` — таблица `packetGroupOverride(task_id TEXT PRIMARY KEY, group_label TEXT NOT NULL, updated_at INTEGER NOT NULL)`; `PacketGroupOverrideStore` — upsert, `byTask`, `all`, удаление. Ключ — задача, а не ревизия: новая ревизия пакета наследует переопределение, иначе «сохраняется» было бы ложью.
+- Протокол (`Messages.kt`, `Payloads.kt`, кодек): `ClientMessage.SetPacketGroup(requestId, taskId, group: String?)` — `null` снимает переопределение; `HostMessage.PacketGroupSet(requestId, taskId)` — подтверждение; `AgentSnapshot` получает аддитивное `groupOverrides: Map<String, String> = emptyMap()`. Новые типы аддитивны, версия 1.1.
+- `host-core/.../agent/AgentRunHandler.kt`: обработка `SetPacketGroup` — несуществующая задача → typed `NotFound`; не-null метка, не пережившая нормализацию, → typed `Invalid`; `null` → удаление; снапшот отдаёт `groupOverrides` из хранилища.
+- Клиентских изменений нет: client-state получит overrides со снапшотом автоматически (поле аддитивное), экран группировки — T-1.28+.
+
+**Кто за что отвечает.** Классификацию предлагает модель (FR-INBOX-7), но в пакет попадает только нормализованная метка: нормализация — доменная функция, а не доверие строке модели. Переопределение пользователя всегда сильнее предложения модели и живёт в SQLite отдельно от неизменяемого пакета — пакет не переписывается (инвариант 2 § 4.1). «Неуверенная» классификация — пустая/ненормализуемая метка модели — даёт `semanticGroup = null`, а не догадку.
+
+**Тесты.**
+- `domain` `PacketGroupsTest`: правила `normalizeGroupLabel` (пробелы, длина, мусор → null); `groupPackets` — три режима; override сильнее предложения; `null` без override → «Прочее»; «Прочее» последней; пустой вход → пустой список; порядок групп детерминирован.
+- `domain` round-trip: `ChangePacket` со `semanticGroup` и старая запись без него; новые сообщения протокола через кодек; снапшот со `groupOverrides`.
+- `host-core` `ModelHunkExplainerTest`: метка из ответа модели попадает в результат; пустая строка → null; 50-символьная метка → null; порции — берётся первая непустая.
+- `host-core` `ChangePacketAssemblerTest`: пакет получает `semanticGroup` от explainer'а; explainer вернул null-метку — поле null.
+- `host-core` `PacketGroupOverrideStoreTest`: upsert, замена, удаление, чтение после переоткрытия файловой БД (production-store, не in-memory).
+- `host-core` `AgentRunHandlerTest`: `SetPacketGroup` на известную задачу → ack, снапшот содержит override; неизвестная задача → `NotFound`; мусорная метка → `Invalid`; `null` снимает override и снапшот чист.
+- Поломки: игнорировать override в `groupPackets` → RED; сохранять метку модели без нормализации → RED; не отдавать overrides в снапшоте → RED.
+
+**Проверка.** `JAVA_HOME=/usr/lib/jvm/java-17-openjdk`; сначала `:domain:jvmTest :host-core:test :host-agent:test --rerun-tasks --max-workers=1`, затем полный набор JVM-тестов, `build-logic`, `detekt`, `verifyModuleBoundaries`, `:domain:dokkaGenerate`, `build`, сверка `@Test`/`tests=`. После двух независимых ревью — коммит, push рабочей ветки, зелёные `build`/`desktop-windows`, обновление `master`.
+
 ## Дальше
 
 Волны B–F расписываются перед началом каждой; полный код очередной задачи добавляется непосредственно перед её исполнением. Состав волн и зависимости зафиксированы выше.
