@@ -1,8 +1,11 @@
 package dev.aide.host.server
 
+import dev.aide.domain.ClientPlatform
 import dev.aide.host.git.GitAccessException
 import dev.aide.host.git.GitRepository
 import dev.aide.host.git.JGitRepository
+import dev.aide.host.packet.AcceptPacketOperation
+import dev.aide.host.packet.AcceptPacketOutcome
 import dev.aide.host.workspace.FileTreeBuilder
 import dev.aide.host.workspace.OpenWorkspaces
 import dev.aide.host.workspace.OpenedWorkspace
@@ -41,13 +44,16 @@ import java.nio.file.Path
 class StageZeroHandler(
     private val openGit: (Path) -> GitRepository = { path -> JGitRepository.open(path) },
     private val mode: HostMode = HostMode.LOCAL,
-    private val startedAtMillis: Long = System.currentTimeMillis(),
     private val workspaces: OpenWorkspaces = OpenWorkspaces(),
     private val packetContext: PacketContextReader? = null,
+    private val acceptPacket: AcceptPacketOperation? = null,
     private val onWorkspaceOpened: suspend () -> Unit = { },
 ) : ClientMessageHandler, AutoCloseable {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    /** Момент создания обработчика; от него считается uptime в ответе на HostState. */
+    private val startedAtMillis: Long = System.currentTimeMillis()
+
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.OpenWorkspace -> openWorkspace(message)
 
         is ClientMessage.FileTree -> withWorkspace(message.workspaceId, message.requestId) { open ->
@@ -100,6 +106,10 @@ class StageZeroHandler(
             )
         }
 
+        is ClientMessage.AcceptPacket -> withWorkspace(message.workspaceId, message.requestId) { open ->
+            handleAcceptPacket(message, open.git, platform)
+        }
+
         // Сообщения остальных обработчиков (агент, модели, ключи, журнал, приветствие)
         // маршрутизирует ClientMessageRouter, и сюда они не доходят. Перечислять их
         // здесь ради исчерпывающего `when` значило бы держать функцию на пороге сложности
@@ -109,6 +119,50 @@ class StageZeroHandler(
             requestId = message.requestIdOrNull ?: RequestId("stage-zero"),
             error = ProtocolError.Internal("StageZeroHandler получил сообщение другого вида"),
         )
+    }
+
+    private suspend fun handleAcceptPacket(
+        message: ClientMessage.AcceptPacket,
+        git: GitRepository,
+        platform: ClientPlatform,
+    ): HostMessage {
+        val operation = acceptPacket
+            ?: return HostMessage.Failure(
+                message.requestId,
+                ProtocolError.NotImplemented("принятие пакета недоступно"),
+            )
+        return when (val outcome = operation.accept(message.packetId, git, platform)) {
+            is AcceptPacketOutcome.Accepted -> HostMessage.PacketAccepted(
+                requestId = message.requestId,
+                packetId = message.packetId,
+                mergeCommit = outcome.mergeCommit,
+            )
+
+            AcceptPacketOutcome.NotFound -> HostMessage.Failure(
+                message.requestId,
+                ProtocolError.NotFound("пакет ${message.packetId.value}"),
+            )
+
+            is AcceptPacketOutcome.Invalid -> HostMessage.Failure(
+                message.requestId,
+                ProtocolError.Invalid(outcome.reason),
+            )
+
+            is AcceptPacketOutcome.TaskHasActiveRun -> HostMessage.Failure(
+                message.requestId,
+                ProtocolError.Invalid("у задачи есть активный прогон ${outcome.runId.value} (${outcome.state.name})"),
+            )
+
+            is AcceptPacketOutcome.MergeConflict -> HostMessage.Failure(
+                message.requestId,
+                ProtocolError.MergeConflict(outcome.paths),
+            )
+
+            is AcceptPacketOutcome.Internal -> HostMessage.Failure(
+                message.requestId,
+                ProtocolError.Internal(outcome.message),
+            )
+        }
     }
 
     /**

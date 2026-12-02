@@ -33,6 +33,7 @@ import dev.aide.host.agent.ServerRunEventSink
 import dev.aide.host.agent.SnapshotRollbackHandler
 import dev.aide.host.agent.StashRecovery
 import dev.aide.host.agent.StepCommitGuard
+import dev.aide.host.packet.AcceptPacketOperation
 import dev.aide.host.agent.StoreRunRepository
 import dev.aide.host.agent.StoreTaskRepository
 import dev.aide.host.agent.StoreToolCallRecorder
@@ -150,16 +151,7 @@ object HostApp {
         // Открытые воркспейсы — одна точка правды и для обработчика клиента, и для
         // инструментов агента: воркспейс открывает клиент, а читает его агент (T-1.7).
         single { OpenWorkspaces() }
-        single { StageZeroHandler(
-            mode = get(modeQualifier),
-            workspaces = get(),
-            packetContext = PacketContextReader(workspaces = get(), store = get<HostStore>()),
-            onWorkspaceOpened = {
-                // Возврат отложенных правок после падения хоста (T-1.59): репозиторий открыт лишь
-                // сейчас, и вернуть правки можно только в него.
-                get<StashRecovery>().afterRestart()
-            },
-        ) }
+        reviewHandlers()
         // Ветка задачи: реализация порта объявлена по типу интерфейса, иначе Koin
         // разрешал бы её по точному имени класса и не нашёл бы движку (T-1.18).
         single<TaskBranches> { TaskBranchGuard(workspaces = get(), sessions = get()) }
@@ -337,6 +329,26 @@ object HostApp {
             graph = graph,
             httpClient = httpClient,
         )
+    }
+
+    /** Обработчики ревью: принятие пакета и базовый обработчик клиента (T-1.20). */
+    private fun Module.reviewHandlers() {
+        single {
+            AcceptPacketOperation(
+                get<HostStore>().packets,
+                get<HostStore>().decisions,
+                get<HostStore>().tasks,
+                get<HostStore>().runs,
+                Clock.System::now,
+            )
+        }
+        single { StageZeroHandler(
+            mode = get(modeQualifier),
+            workspaces = get(),
+            packetContext = PacketContextReader(workspaces = get(), store = get<HostStore>()),
+            acceptPacket = get(),
+            onWorkspaceOpened = { get<StashRecovery>().afterRestart() },
+        ) }
     }
 }
 

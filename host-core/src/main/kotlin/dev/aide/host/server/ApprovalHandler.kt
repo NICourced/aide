@@ -1,5 +1,6 @@
 package dev.aide.host.server
 
+import dev.aide.domain.ClientPlatform
 import dev.aide.host.agent.PendingApprovals
 import dev.aide.protocol.ClientMessage
 import dev.aide.protocol.HostMessage
@@ -15,7 +16,7 @@ import dev.aide.protocol.requestIdOrNull
  */
 class ApprovalHandler(private val pending: PendingApprovals) : ClientMessageHandler {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.ApprovalAnswer -> {
             pending.answer(message.runId, message.callId, message.decision)
             HostMessage.ApprovalAnswered(message.requestId, message.runId, message.callId)

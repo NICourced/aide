@@ -1,5 +1,6 @@
 package dev.aide.host.server
 
+import dev.aide.domain.ClientPlatform
 import dev.aide.protocol.ClientMessage
 import dev.aide.protocol.DecodeResult
 import dev.aide.protocol.HostEvent
@@ -8,18 +9,18 @@ import dev.aide.protocol.ProtocolCodec
 import dev.aide.protocol.ProtocolCompatibility
 import dev.aide.protocol.ProtocolError
 import dev.aide.protocol.ProtocolVersion
-import dev.aide.protocol.requestIdOrNull
 import dev.aide.protocol.RequestDedupCache
 import dev.aide.protocol.RequestId
 import dev.aide.protocol.SessionId
+import dev.aide.protocol.requestIdOrNull
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.util.UUID
 
 /** Обработчик сообщений хоста, кроме приветствия: его разбирает сама сессия. */
 fun interface ClientMessageHandler {
-    /** Обрабатывает запрос и возвращает ответ. */
-    suspend fun handle(message: ClientMessage): HostMessage
+    /** Обрабатывает запрос и возвращает ответ. [platform] — платформа клиента из приветствия. */
+    suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage
 }
 
 /**
@@ -52,6 +53,9 @@ class ClientSession(
     val sessionId: SessionId = SessionId(UUID.randomUUID().toString())
 
     private var greeted = false
+
+    /** Платформа клиента из приветствия; UNKNOWN, пока приветствие не пришло. */
+    private var platform: ClientPlatform = ClientPlatform.UNKNOWN
 
     /** true после решения закрыть сессию: новые кадры не разбираются. */
     private var closeRequested = false
@@ -111,6 +115,7 @@ class ClientSession(
             false
         } else {
             greeted = true
+            platform = hello.platform
             send(ProtocolCodec.encode(HostMessage.Hello(hostVersion = hostVersion, sessionId = sessionId)))
             true
         }
@@ -139,7 +144,7 @@ class ClientSession(
             logger.info("Повтор запроса $requestId — отдаю сохранённый ответ")
             send(cached)
         } else {
-            val response = handler.handle(message)
+            val response = handler.handle(message, platform)
             val encoded = ProtocolCodec.encode(response)
             dedup.put(requestId, encoded)
             handledRequests += 1

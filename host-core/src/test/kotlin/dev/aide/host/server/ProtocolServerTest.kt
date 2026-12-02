@@ -4,6 +4,7 @@ import dev.aide.client.state.ConnectionState
 import dev.aide.client.state.HostCallException
 import dev.aide.client.state.HostClient
 import dev.aide.client.state.KtorHostConnection
+import dev.aide.domain.ClientPlatform
 import dev.aide.protocol.ClientMessage
 import dev.aide.protocol.FileContentPayload
 import dev.aide.protocol.FileTreeEntry
@@ -46,7 +47,7 @@ class ProtocolServerTest {
 
     private val workspaceId = WorkspaceId("ws-test")
 
-    private val handler = ClientMessageHandler { message ->
+    private val handler = ClientMessageHandler { message, _ ->
         when (message) {
             is ClientMessage.OpenWorkspace -> HostMessage.WorkspaceOpened(message.requestId, workspaceId)
 
@@ -213,7 +214,7 @@ class ProtocolServerTest {
             // клиенту ответ первого (кэш живёт весь срок хоста).
             val opened = AtomicInteger(0)
             val shared = ProtocolServer(
-                handler = ClientMessageHandler { message ->
+                handler = ClientMessageHandler { message, _ ->
                     when (message) {
                         is ClientMessage.OpenWorkspace -> HostMessage.WorkspaceOpened(
                             message.requestId,
@@ -259,7 +260,7 @@ class ProtocolServerTest {
     fun `ошибка доступа доходит до клиента типизированной`() {
         runBlocking {
             val failing = ProtocolServer(
-                handler = ClientMessageHandler { message ->
+                handler = ClientMessageHandler { message, _ ->
                     when (message) {
                         is ClientMessage.OpenWorkspace ->
                             HostMessage.WorkspaceOpened(message.requestId, workspaceId)
@@ -393,7 +394,7 @@ class ProtocolServerTest {
  * неожиданный тип ответа не роняет клиент и не закрывает соединение.
  */
 private class ClientHandlerReturningEvent : ClientMessageHandler {
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.OpenWorkspace ->
             HostMessage.WorkspaceOpened(message.requestId, WorkspaceId("ws-test"))
 

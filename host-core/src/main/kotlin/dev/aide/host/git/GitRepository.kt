@@ -77,6 +77,19 @@ interface GitRepository : AutoCloseable {
     fun commitStep(branch: String, message: String): StepCommitOutcome
 
     /**
+     * Вливает ветку задачи [taskBranch] в базовую [baseBranch] (T-1.20).
+     *
+     * Мерж выполняется с `no-ff`, чтобы ветка задачи осталась видна в истории, а
+     * сам мерж — отмечен как merge-коммит. При конфликте рабочее дерево откатывается
+     * к пред-мержевому HEAD, а пакет остаётся непринятым.
+     *
+     * Свойство, а не метод в основном интерфейсе: у операции свои предпроверки
+     * (грязное дерево, не та HEAD, отсутствие ветки) и особый исход — конфликт.
+     * Вынесено отдельно, чтобы не перешагнуть порог числа функций в реализации.
+     */
+    val merges: MergeRepository
+
+    /**
      * Ставит снапшот: ссылку [ref] на текущий HEAD (T-1.19).
      *
      * Рабочее дерево, HEAD и история при этом не трогаются: снапшот — ссылка на уже
@@ -168,6 +181,19 @@ interface ChangeSetRepository {
      * одного битого исходника.
      */
     fun trackedSources(commit: String): Map<String, String>
+}
+
+/**
+ * Мерж ветки задачи в базовую (T-1.20).
+ *
+ * Свойство [GitRepository.merges], а не метод в основном интерфейсе: у операции свои
+ * предпроверки (грязное дерево, не та HEAD, отсутствие ветки) и особый исход — конфликт.
+ * Вынесено отдельно, чтобы не перешагнуть порог числа функций в реализации.
+ */
+fun interface MergeRepository {
+
+    /** Вливает [taskBranch] в [baseBranch]; отказ и конфликт — значения, а не исключения. */
+    fun merge(taskBranch: String, baseBranch: String, message: String): MergeOutcome
 }
 
 /**
@@ -413,4 +439,38 @@ enum class StepCommitRefusal {
 
     /** Git отказал: индекс не пишется, объект не создаётся, каталог недоступен. */
     GIT_FAILED,
+}
+
+/**
+ * Чем закончился мерж ветки задачи в базовую (T-1.20).
+ *
+ * В терминах git, без кодов прогона: git-слой не знает ни о задачах, ни о прогонах,
+ * а перевод причины в код отказа делает адаптер порта ([AcceptPacketOperation]).
+ */
+sealed interface MergeOutcome {
+
+    /** Мерж-коммит создан; [mergeCommit] — его полный хеш. */
+    data class Merged(val mergeCommit: String) : MergeOutcome
+
+    /** Ветка задачи уже включена в базовую; [head] — полный хеш текущего HEAD базы. */
+    data class AlreadyUpToDate(val head: String) : MergeOutcome
+
+    /** Мерж привёл к конфликту; [paths] — конфликтующие пути, отсортированные по алфавиту. */
+    data class Conflicted(val paths: List<String>) : MergeOutcome
+
+    /** Мерж отклонён до начала; [reason] объясняет, почему именно. */
+    data class Refused(val reason: MergeRefusal) : MergeOutcome
+}
+
+/** Почему репозиторий отказал в мерже ветки задачи. */
+enum class MergeRefusal {
+
+    /** В рабочем дереве или индексе есть незафиксированные изменения. */
+    DIRTY_TREE,
+
+    /** HEAD базовой ветки не совпадает с ожидаемым; мерж уехал бы не туда. */
+    HEAD_NOT_BASE,
+
+    /** Ветка задачи или базовая ветка не найдена. */
+    UNKNOWN_BRANCH,
 }

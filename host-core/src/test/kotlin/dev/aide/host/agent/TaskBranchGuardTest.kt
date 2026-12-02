@@ -7,6 +7,9 @@ import dev.aide.host.git.ChangedFile
 import dev.aide.host.git.CommitInfo
 import dev.aide.host.git.GitChangeSet
 import dev.aide.host.git.GitRepository
+import dev.aide.host.git.MergeOutcome
+import dev.aide.host.git.MergeRepository
+import dev.aide.host.git.MergeRefusal
 import dev.aide.host.git.RestoreOutcome
 import dev.aide.host.git.RestoreRepository
 import dev.aide.domain.SnapshotRef
@@ -85,7 +88,7 @@ class TaskBranchGuardTest {
     private fun addSession() {
         sessions.add(
             ClientSession(
-                handler = ClientMessageHandler { message ->
+                handler = ClientMessageHandler { message, _ ->
                     HostMessage.Failure(RequestId("test"), ProtocolError.Internal("обработчик не нужен: $message"))
                 },
                 hostVersion = ProtocolVersion.CURRENT,
@@ -190,6 +193,10 @@ class TaskBranchGuardTest {
 
         override fun commitStep(branch: String, message: String): StepCommitOutcome =
             StepCommitOutcome.NothingToCommit
+
+        override val merges: MergeRepository = MergeRepository { _, _, _ ->
+            MergeOutcome.Refused(MergeRefusal.UNKNOWN_BRANCH)
+        }
 
         override fun createSnapshot(ref: String): SnapshotOutcome = SnapshotOutcome.NoHead
 

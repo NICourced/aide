@@ -6,6 +6,9 @@ import dev.aide.host.git.ChangedFile
 import dev.aide.host.git.CommitInfo
 import dev.aide.host.git.GitChangeSet
 import dev.aide.host.git.GitRepository
+import dev.aide.host.git.MergeOutcome
+import dev.aide.host.git.MergeRefusal
+import dev.aide.host.git.MergeRepository
 import dev.aide.host.git.RestoreOutcome
 import dev.aide.host.git.RestoreRepository
 import dev.aide.domain.SnapshotRef
@@ -151,6 +154,10 @@ private class StubGit(private val outcome: StepCommitOutcome) : GitRepository {
         this.branch = branch
         this.message = message
         return outcome
+    }
+
+    override val merges: MergeRepository = MergeRepository { _, _, _ ->
+        MergeOutcome.Refused(MergeRefusal.UNKNOWN_BRANCH)
     }
 
     override fun createSnapshot(ref: String): SnapshotOutcome = SnapshotOutcome.NoHead

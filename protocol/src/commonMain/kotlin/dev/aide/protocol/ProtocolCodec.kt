@@ -61,6 +61,7 @@ object ClientMessageType {
     const val SNAPSHOT_PREVIEW_REQUEST = "snapshotPreviewRequest"
     const val SNAPSHOT_REVERT = "snapshotRevert"
     const val SET_PACKET_GROUP = "setPacketGroup"
+    const val ACCEPT_PACKET = "acceptPacket"
 }
 
 /** Имена типов сообщений хоста. */
@@ -91,6 +92,7 @@ object HostMessageType {
     const val SNAPSHOT_PREVIEW_RESPONSE = "snapshotPreviewResponse"
     const val SNAPSHOT_REVERTED = "snapshotReverted"
     const val PACKET_GROUP_SET = "packetGroupSet"
+    const val PACKET_ACCEPTED = "packetAccepted"
 }
 
 /**
@@ -118,7 +120,7 @@ object ProtocolCodec {
     fun encode(message: ClientMessage): ByteArray = when (message) {
         is ClientMessage.Hello, is ClientMessage.OpenWorkspace, is ClientMessage.FileTree,
         is ClientMessage.FileContent, is ClientMessage.DiffContextRequest,
-        is ClientMessage.HostState -> encodeStageZero(message)
+        is ClientMessage.HostState, is ClientMessage.AcceptPacket -> encodeStageZero(message)
 
         is ClientMessage.PostTask, is ClientMessage.AgentStatus, is ClientMessage.RunControl,
         is ClientMessage.PlanDecision -> encodeAgent(message)
@@ -143,7 +145,8 @@ object ProtocolCodec {
     fun encode(message: HostMessage): ByteArray = when (message) {
         is HostMessage.Hello, is HostMessage.WorkspaceOpened, is HostMessage.Tree, is HostMessage.Content,
         is HostMessage.DiffContextResponse, is HostMessage.State, is HostMessage.Failure,
-        is HostMessage.Incompatible, is HostMessage.Event -> encodeStageZero(message)
+        is HostMessage.Incompatible, is HostMessage.Event, is HostMessage.PacketAccepted ->
+            encodeStageZero(message)
 
         is HostMessage.TaskPosted, is HostMessage.AgentSnapshot, is HostMessage.RunControlled,
         is HostMessage.PlanDecided -> encodeAgent(message)
@@ -234,6 +237,9 @@ private fun encodeStageZero(message: ClientMessage): ByteArray = when (message) 
     is ClientMessage.HostState ->
         envelope(ClientMessageType.HOST_STATE, ClientMessage.HostState.serializer(), message)
 
+    is ClientMessage.AcceptPacket ->
+        envelope(ClientMessageType.ACCEPT_PACKET, ClientMessage.AcceptPacket.serializer(), message)
+
     else -> wrongGroup(message)
 }
 
@@ -253,6 +259,10 @@ private fun encodeStageZero(message: HostMessage): ByteArray = when (message) {
         envelope(HostMessageType.INCOMPATIBLE, HostMessage.Incompatible.serializer(), message)
 
     is HostMessage.Event -> envelope(HostMessageType.EVENT, HostMessage.Event.serializer(), message)
+
+    is HostMessage.PacketAccepted ->
+        envelope(HostMessageType.PACKET_ACCEPTED, HostMessage.PacketAccepted.serializer(), message)
+
     else -> wrongGroup(message)
 }
 
@@ -263,6 +273,7 @@ private fun decodeStageZeroClient(env: WireEnvelope): DecodeResult<ClientMessage
     ClientMessageType.FILE_CONTENT -> decode(env, ClientMessage.FileContent.serializer())
     ClientMessageType.DIFF_CONTEXT_REQUEST -> decode(env, ClientMessage.DiffContextRequest.serializer())
     ClientMessageType.HOST_STATE -> decode(env, ClientMessage.HostState.serializer())
+    ClientMessageType.ACCEPT_PACKET -> decode(env, ClientMessage.AcceptPacket.serializer())
     else -> null
 }
 
@@ -276,6 +287,7 @@ private fun decodeStageZeroHost(env: WireEnvelope): DecodeResult<HostMessage>? =
     HostMessageType.FAILURE -> decode(env, HostMessage.Failure.serializer())
     HostMessageType.INCOMPATIBLE -> decode(env, HostMessage.Incompatible.serializer())
     HostMessageType.EVENT -> decode(env, HostMessage.Event.serializer())
+    HostMessageType.PACKET_ACCEPTED -> decode(env, HostMessage.PacketAccepted.serializer())
     else -> null
 }
 

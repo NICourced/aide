@@ -233,84 +233,86 @@ class ProtocolCodecTest {
 
     @Test
     fun `все варианты ClientMessage переживают round-trip`() {
-        val messages = listOf(
-            ClientMessage.Hello(clientVersion = ProtocolVersion.CURRENT),
-            ClientMessage.Hello(clientVersion = ProtocolVersion.CURRENT, lastEventSeq = 42),
-            ClientMessage.OpenWorkspace(requestId, "/projects/aide"),
-            ClientMessage.FileTree(requestId, workspaceId),
-            ClientMessage.FileContent(requestId, workspaceId, "src/auth/Login.kt"),
-            ClientMessage.DiffContextRequest(
-                requestId,
-                workspaceId,
-                "src/auth/Login.kt",
-                startLine = 5,
-                lineCount = 10,
-            ),
-            ClientMessage.DiffContextRequest(
-                requestId,
-                workspaceId,
-                "src/auth/Login.kt",
-                startLine = 5,
-                lineCount = 10,
-                source = DiffContextSource.PACKET_OLD,
-                packetId = PacketId("p-1"),
-                packetRevision = 3,
-            ),
-            ClientMessage.HostState(requestId, workspaceId),
-            ClientMessage.PostTask(requestId, "Почини сборку", AutonomyMode.ASK_BEFORE_CHANGES),
-            ClientMessage.PostTask(requestId, "Только предложи", AutonomyMode.SUGGEST_ONLY),
-            ClientMessage.PostTask(
-                requestId,
-                "С кастомным порогом",
-                AutonomyMode.AUTO_APPLY_SAFE,
-                safeVolumeThresholdLines = 100,
-            ),
-            ClientMessage.AgentStatus(requestId),
-            ClientMessage.RunControl(requestId, RunId("r-1"), RunCommand.PAUSE),
-            ClientMessage.RunControl(requestId, RunId("r-1"), RunCommand.RESUME),
-            ClientMessage.RunControl(requestId, RunId("r-1"), RunCommand.STOP),
-            ClientMessage.PlanDecision(requestId, RunId("r-1"), PlanDecision.Approve),
-            ClientMessage.PlanDecision(requestId, RunId("r-1"), PlanDecision.Replan("уточни шаги")),
-            ClientMessage.AgentConfigRequest(requestId),
-            ClientMessage.SaveAgentConfig(requestId, agentConfig()),
-            ClientMessage.SaveAgentConfig(requestId, AgentConfig()),
-            ClientMessage.CheckModel(requestId, "deepseek/deepseek-chat"),
-            ClientMessage.SetModelSecret(requestId, "deepseek", "ключ"),
-            ClientMessage.DeleteModelSecret(requestId, "deepseek"),
-            ClientMessage.ModelSecrets(requestId),
-            ClientMessage.ToolCalls(requestId, ToolCallScope.Run(RunId("r-1"))),
-            ClientMessage.ToolCalls(
-                requestId,
-                ToolCallScope.Run(RunId("r-1")),
-                tool = "read_file",
-                cursor = ToolCallCursor(toolCallAt, ToolCallId("tc-1")),
-                limit = 50,
-            ),
-            ClientMessage.ToolCalls(requestId, ToolCallScope.Task(TaskId("t-1")), tool = "write_file"),
-            ClientMessage.ToolCallDetail(requestId, ToolCallId("tc-1")),
-            ClientMessage.ApprovalAnswer(requestId, RunId("r-1"), ToolCallId("tc-1"), ApprovalDecision.ALLOW_ONCE),
-            ClientMessage.ApprovalAnswer(requestId, RunId("r-1"), ToolCallId("tc-1"), ApprovalDecision.ALLOW_SESSION),
-            ClientMessage.ApprovalAnswer(requestId, RunId("r-1"), ToolCallId("tc-1"), ApprovalDecision.DENY),
-            ClientMessage.PendingApprovals(requestId),
-            ClientMessage.SnapshotList(requestId, workspaceId),
-            ClientMessage.SnapshotPreviewRequest(
-                requestId,
-                workspaceId,
-                SnapshotRef("refs/ai/snap/1-before-agent-step"),
-            ),
-            ClientMessage.SnapshotRevert(
-                requestId,
-                workspaceId,
-                SnapshotRef("refs/ai/snap/1-before-agent-step"),
-                expectedHead = "abc123def456",
-            ),
-            ClientMessage.SetPacketGroup(requestId, TaskId("t-1"), "Авторизация"),
-            ClientMessage.SetPacketGroup(requestId, TaskId("t-1"), null),
-        )
-        messages.forEach { message ->
+        clientMessages().forEach { message ->
             assertEquals(message, clientMessage(ProtocolCodec.encode(message)))
         }
     }
+
+    private fun clientMessages(): List<ClientMessage> = listOf(
+        ClientMessage.Hello(clientVersion = ProtocolVersion.CURRENT),
+        ClientMessage.Hello(clientVersion = ProtocolVersion.CURRENT, lastEventSeq = 42),
+        ClientMessage.OpenWorkspace(requestId, "/projects/aide"),
+        ClientMessage.FileTree(requestId, workspaceId),
+        ClientMessage.FileContent(requestId, workspaceId, "src/auth/Login.kt"),
+        ClientMessage.DiffContextRequest(
+            requestId,
+            workspaceId,
+            "src/auth/Login.kt",
+            startLine = 5,
+            lineCount = 10,
+        ),
+        ClientMessage.DiffContextRequest(
+            requestId,
+            workspaceId,
+            "src/auth/Login.kt",
+            startLine = 5,
+            lineCount = 10,
+            source = DiffContextSource.PACKET_OLD,
+            packetId = PacketId("p-1"),
+            packetRevision = 3,
+        ),
+        ClientMessage.HostState(requestId, workspaceId),
+        ClientMessage.PostTask(requestId, "Почини сборку", AutonomyMode.ASK_BEFORE_CHANGES),
+        ClientMessage.PostTask(requestId, "Только предложи", AutonomyMode.SUGGEST_ONLY),
+        ClientMessage.PostTask(
+            requestId,
+            "С кастомным порогом",
+            AutonomyMode.AUTO_APPLY_SAFE,
+            safeVolumeThresholdLines = 100,
+        ),
+        ClientMessage.AgentStatus(requestId),
+        ClientMessage.RunControl(requestId, RunId("r-1"), RunCommand.PAUSE),
+        ClientMessage.RunControl(requestId, RunId("r-1"), RunCommand.RESUME),
+        ClientMessage.RunControl(requestId, RunId("r-1"), RunCommand.STOP),
+        ClientMessage.PlanDecision(requestId, RunId("r-1"), PlanDecision.Approve),
+        ClientMessage.PlanDecision(requestId, RunId("r-1"), PlanDecision.Replan("уточни шаги")),
+        ClientMessage.AgentConfigRequest(requestId),
+        ClientMessage.SaveAgentConfig(requestId, agentConfig()),
+        ClientMessage.SaveAgentConfig(requestId, AgentConfig()),
+        ClientMessage.CheckModel(requestId, "deepseek/deepseek-chat"),
+        ClientMessage.SetModelSecret(requestId, "deepseek", "ключ"),
+        ClientMessage.DeleteModelSecret(requestId, "deepseek"),
+        ClientMessage.ModelSecrets(requestId),
+        ClientMessage.ToolCalls(requestId, ToolCallScope.Run(RunId("r-1"))),
+        ClientMessage.ToolCalls(
+            requestId,
+            ToolCallScope.Run(RunId("r-1")),
+            tool = "read_file",
+            cursor = ToolCallCursor(toolCallAt, ToolCallId("tc-1")),
+            limit = 50,
+        ),
+        ClientMessage.ToolCalls(requestId, ToolCallScope.Task(TaskId("t-1")), tool = "write_file"),
+        ClientMessage.ToolCallDetail(requestId, ToolCallId("tc-1")),
+        ClientMessage.ApprovalAnswer(requestId, RunId("r-1"), ToolCallId("tc-1"), ApprovalDecision.ALLOW_ONCE),
+        ClientMessage.ApprovalAnswer(requestId, RunId("r-1"), ToolCallId("tc-1"), ApprovalDecision.ALLOW_SESSION),
+        ClientMessage.ApprovalAnswer(requestId, RunId("r-1"), ToolCallId("tc-1"), ApprovalDecision.DENY),
+        ClientMessage.PendingApprovals(requestId),
+        ClientMessage.SnapshotList(requestId, workspaceId),
+        ClientMessage.SnapshotPreviewRequest(
+            requestId,
+            workspaceId,
+            SnapshotRef("refs/ai/snap/1-before-agent-step"),
+        ),
+        ClientMessage.SnapshotRevert(
+            requestId,
+            workspaceId,
+            SnapshotRef("refs/ai/snap/1-before-agent-step"),
+            expectedHead = "abc123def456",
+        ),
+        ClientMessage.SetPacketGroup(requestId, TaskId("t-1"), "Авторизация"),
+        ClientMessage.SetPacketGroup(requestId, TaskId("t-1"), null),
+        ClientMessage.AcceptPacket(requestId, workspaceId, PacketId("p-1")),
+    )
 
     @Test
     fun `все варианты HostMessage переживают round-trip`() {
@@ -401,6 +403,11 @@ class ProtocolCodecTest {
             HostMessage.PendingApprovalsSnapshot(requestId, emptyList()),
             HostMessage.PendingApprovalsSnapshot(requestId, listOf(approvalRequest())),
             HostMessage.PacketGroupSet(requestId, TaskId("t-1")),
+            HostMessage.PacketAccepted(
+                requestId,
+                PacketId("p-1"),
+                "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+            ),
         ) + hostSnapshotMessages()
     }
 
@@ -561,6 +568,7 @@ class ProtocolCodecTest {
             ProtocolError.SnapshotRollbackRejected(SnapshotRollbackRejection.ACTIVE_RUN),
             ProtocolError.InvalidDiffRange(startLine = 0, lineCount = 201),
             ProtocolError.Invalid("группа не прошла нормализацию"),
+            ProtocolError.MergeConflict(listOf("src/Main.kt", "src/Auth.kt")),
         )
         errors.forEach { error ->
             val message = HostMessage.Failure(requestId, error)

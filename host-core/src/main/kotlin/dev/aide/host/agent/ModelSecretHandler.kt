@@ -5,6 +5,7 @@ import dev.aide.agent.provider.ModelSecrets
 import dev.aide.agent.provider.SecretStore
 import dev.aide.agent.provider.SecretStoreUnavailableException
 import dev.aide.domain.AgentConfig
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.ModelSecretRejection
 import dev.aide.domain.ModelSecretStatus
 import dev.aide.domain.ProviderProfile
@@ -42,7 +43,7 @@ class ModelSecretHandler(
 
     private val secrets = ModelSecrets(store = store, env = env)
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.SetModelSecret -> change(message.requestId, message.providerId) { provider ->
             secrets.put(provider, message.value)
         }

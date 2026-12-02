@@ -3,6 +3,7 @@ package dev.aide.host.agent
 import app.cash.sqldelight.driver.jdbc.sqlite.JdbcSqliteDriver
 import dev.aide.domain.AgentRun
 import dev.aide.domain.AutonomyMode
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.RunId
 import dev.aide.domain.RunState
 import dev.aide.domain.SnapshotRef
@@ -73,6 +74,7 @@ class SnapshotRollbackHandlerTest {
 
             val response = handler.handle(
                 ClientMessage.SnapshotList(requestId = RequestId("req"), workspaceId = workspaceId()),
+                ClientPlatform.UNKNOWN,
             )
 
             val list = assertIs<HostMessage.SnapshotListResponse>(response)
@@ -96,6 +98,7 @@ class SnapshotRollbackHandlerTest {
                     workspaceId = workspaceId(),
                     ref = ref,
                 ),
+                ClientPlatform.UNKNOWN,
             )
 
             val preview = assertIs<HostMessage.SnapshotPreviewResponse>(response)
@@ -123,6 +126,7 @@ class SnapshotRollbackHandlerTest {
                         workspaceId = workspaceId(),
                         ref = ref,
                     ),
+                    ClientPlatform.UNKNOWN,
                 ),
             )
 
@@ -133,6 +137,7 @@ class SnapshotRollbackHandlerTest {
                     ref = ref,
                     expectedHead = preview.preview.headCommit,
                 ),
+                ClientPlatform.UNKNOWN,
             )
 
             val failure = assertIs<HostMessage.Failure>(response)
@@ -162,6 +167,7 @@ class SnapshotRollbackHandlerTest {
                         workspaceId = workspaceId(),
                         ref = ref,
                     ),
+                    ClientPlatform.UNKNOWN,
                 ),
             )
             val session = collectingSession()
@@ -174,6 +180,7 @@ class SnapshotRollbackHandlerTest {
                     ref = ref,
                     expectedHead = preview.preview.headCommit,
                 ),
+                ClientPlatform.UNKNOWN,
             )
 
             val reverted = assertIs<HostMessage.SnapshotReverted>(response)
@@ -194,6 +201,7 @@ class SnapshotRollbackHandlerTest {
                     requestId = RequestId("req"),
                     workspaceId = workspaceId(),
                 ),
+                ClientPlatform.UNKNOWN,
             )
 
             val failure = assertIs<HostMessage.Failure>(response)
@@ -243,7 +251,7 @@ class SnapshotRollbackHandlerTest {
     )
 
     private fun collectingSession(): ClientSession = ClientSession(
-        handler = { error("не используется") },
+        handler = { _, _ -> error("не используется") },
         hostVersion = dev.aide.protocol.ProtocolVersion.CURRENT,
         send = { bytes ->
             val message = dev.aide.protocol.ProtocolCodec.decodeHostMessage(bytes)

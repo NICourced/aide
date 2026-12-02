@@ -2,6 +2,7 @@ package dev.aide.host.agent
 
 import dev.aide.agent.AgentRunEngine
 import dev.aide.agent.UnknownRunException
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.normalizeGroupLabel
 import dev.aide.host.server.ClientMessageHandler
 import dev.aide.host.store.ChangePacketStore
@@ -29,7 +30,7 @@ class AgentRunHandler(
     private val packetGroupOverrides: PacketGroupOverrideStore,
 ) : ClientMessageHandler {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.PostTask -> HostMessage.TaskPosted(
             requestId = message.requestId,
             taskId = engine.postTask(

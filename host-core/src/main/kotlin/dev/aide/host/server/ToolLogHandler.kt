@@ -1,5 +1,6 @@
 package dev.aide.host.server
 
+import dev.aide.domain.ClientPlatform
 import dev.aide.host.store.TOOL_CALL_PAGE_DEFAULT_LIMIT
 import dev.aide.host.store.TOOL_CALL_PAGE_MAX_LIMIT
 import dev.aide.host.store.ToolCallStore
@@ -21,7 +22,7 @@ import dev.aide.protocol.requestIdOrNull
  */
 class ToolLogHandler(private val store: ToolCallStore) : ClientMessageHandler {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.ToolCalls -> page(message)
         is ClientMessage.ToolCallDetail -> detail(message)
 

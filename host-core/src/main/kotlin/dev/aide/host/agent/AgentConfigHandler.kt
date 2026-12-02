@@ -1,6 +1,7 @@
 package dev.aide.host.agent
 
 import dev.aide.agent.config.AgentConfigValidator
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.ModelCheckFailure
 import dev.aide.domain.ProviderCatalogEntry
 import dev.aide.host.config.AgentConfigStore
@@ -29,7 +30,7 @@ class AgentConfigHandler(
     private val catalog: () -> List<ProviderCatalogEntry>,
 ) : ClientMessageHandler {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.AgentConfigRequest -> HostMessage.AgentConfigSnapshot(
             requestId = message.requestId,
             config = store.load(),

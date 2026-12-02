@@ -110,7 +110,7 @@ class ToolCallBroadcastTest {
 
     /** Сессия, которая раскладывает полученные кадры в [received]; запросы ей не приходят. */
     private fun recordingSession(received: MutableList<HostEvent>): ClientSession = ClientSession(
-        handler = ClientMessageHandler { error("тесту не нужны запросы клиента") },
+        handler = ClientMessageHandler { _, _ -> error("тесту не нужны запросы клиента") },
         hostVersion = ProtocolVersion.CURRENT,
         send = { bytes ->
             val message = (ProtocolCodec.decodeHostMessage(bytes) as? DecodeResult.Message)?.message

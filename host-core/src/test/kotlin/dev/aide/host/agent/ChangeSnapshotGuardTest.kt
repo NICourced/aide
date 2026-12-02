@@ -11,6 +11,9 @@ import dev.aide.host.git.GitChangeSet
 import dev.aide.host.git.GitCliFixture
 import dev.aide.host.git.GitRepository
 import dev.aide.host.git.JGitRepository
+import dev.aide.host.git.MergeOutcome
+import dev.aide.host.git.MergeRefusal
+import dev.aide.host.git.MergeRepository
 import dev.aide.host.git.RestoreOutcome
 import dev.aide.host.git.RestoreRepository
 import dev.aide.host.git.SnapshotOutcome
@@ -249,6 +252,10 @@ private class RefusingGit : GitRepository {
 
     override fun commitStep(branch: String, message: String): StepCommitOutcome =
         StepCommitOutcome.NothingToCommit
+
+    override val merges: MergeRepository = MergeRepository { _, _, _ ->
+        MergeOutcome.Refused(MergeRefusal.UNKNOWN_BRANCH)
+    }
 
     override fun createSnapshot(ref: String): SnapshotOutcome = SnapshotOutcome.Refused
 

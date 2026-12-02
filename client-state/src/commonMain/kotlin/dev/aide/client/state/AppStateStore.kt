@@ -249,4 +249,7 @@ internal fun ProtocolError.toScreenState(): ScreenState<Nothing> = when (this) {
 
     is ProtocolError.InvalidDiffRange ->
         ScreenState.Failed(ScreenState.ErrorKind.OTHER, listOf("$startLine:$lineCount"))
+
+    is ProtocolError.MergeConflict ->
+        ScreenState.Failed(ScreenState.ErrorKind.OTHER, paths)
 }

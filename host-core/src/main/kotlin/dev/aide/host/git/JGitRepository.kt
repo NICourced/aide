@@ -8,6 +8,7 @@ import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlinx.coroutines.CancellationException
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.api.MergeCommand.FastForwardMode
 import org.eclipse.jgit.api.ResetCommand.ResetType
 import org.eclipse.jgit.api.Status
 import org.eclipse.jgit.api.errors.StashApplyFailureException
@@ -18,6 +19,7 @@ import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.RefUpdate
 import org.eclipse.jgit.lib.Repository
+import org.eclipse.jgit.api.MergeResult.MergeStatus
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder
 import org.slf4j.LoggerFactory
 
@@ -42,6 +44,8 @@ class JGitRepository internal constructor(
     private val snapshots = SnapshotOperation(repository)
 
     private val stepCommits = StepCommitOperation(repository, git, ::changedFiles)
+
+    override val merges: MergeRepository = MergeOperation(repository, git, ::changedFiles)
 
     override val workStash: StashRepository = StashOperation(repository, git)
 
@@ -635,6 +639,101 @@ private class RestoreOperation(
             logger.warn("Дерево не возвращено к $ref: $detail", cause)
         }
         return RestoreOutcome.Refused(reason)
+    }
+}
+
+/**
+ * Мерж ветки задачи в базовую (T-1.20).
+ *
+ * Отдельный класс от [TaskBranchOperation] и [StepCommitOperation]: у мержа свои
+ * предпроверки (грязное дерево, не та HEAD, отсутствие ветки) и особый исход —
+ * конфликт, при котором рабочее дерево обязано остаться чистым, а пакет непринятым.
+ */
+private class MergeOperation(
+    private val repository: Repository,
+    private val git: Git,
+    private val changedFiles: () -> List<ChangedFile>,
+) : MergeRepository {
+
+    private val logger = LoggerFactory.getLogger(MergeOperation::class.java)
+
+    /**
+     * Вливает [taskBranch] в [baseBranch]; отказ и конфликт — значения, а не исключения.
+     *
+     * Порядок проверок: сначала дешёвые и защищающие дерево/HEAD, потом сам мерж.
+     * При конфликте дерево откатывается к пред-мержевому HEAD через `reset --hard`:
+     * `MergeCommand.abort()` в JGit 6.10 не существует (проверено по jar).
+     */
+    @Suppress("TooGenericExceptionCaught")
+    override fun merge(taskBranch: String, baseBranch: String, message: String): MergeOutcome = try {
+        val preMergeHead = resolveHead()
+        when (val preflight = preflight(baseBranch, taskBranch, preMergeHead)) {
+            is MergeOutcome.Refused -> preflight
+            else -> executeMerge(taskBranch, message, preMergeHead!!)
+        }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        logger.warn("Мерж $taskBranch в $baseBranch не удался: ${error.message}", error)
+        throw GitAccessException(ProtocolError.Internal("не удалось выполнить мерж", error.message), error)
+    }
+
+    /** Предполётные проверки: ветка, дерево, HEAD. */
+    private fun preflight(baseBranch: String, taskBranch: String, preMergeHead: ObjectId?): MergeOutcome? = when {
+        repository.branch != baseBranch -> MergeOutcome.Refused(MergeRefusal.HEAD_NOT_BASE)
+        changedFiles().isNotEmpty() -> MergeOutcome.Refused(MergeRefusal.DIRTY_TREE)
+        preMergeHead == null -> throw GitAccessException(ProtocolError.Internal("нет HEAD для мержа", null))
+        repository.exactRef(Constants.R_HEADS + taskBranch) == null ->
+            MergeOutcome.Refused(MergeRefusal.UNKNOWN_BRANCH)
+        else -> null
+    }
+
+    /** Выполняет мерж и переводит исходы в значения. */
+    private fun executeMerge(taskBranch: String, message: String, preMergeHead: ObjectId): MergeOutcome {
+        val mergeResult = git.merge()
+            .include(taskBranchHead(taskBranch))
+            .setFastForward(FastForwardMode.NO_FF)
+            .setCommit(true)
+            .setMessage(message)
+            .call()
+
+        return when (mergeResult.mergeStatus) {
+            MergeStatus.CONFLICTING -> {
+                val paths = mergeResult.conflicts.keys.sorted()
+                resetHard(preMergeHead)
+                MergeOutcome.Conflicted(paths)
+            }
+
+            MergeStatus.ALREADY_UP_TO_DATE ->
+                MergeOutcome.AlreadyUpToDate(preMergeHead.name)
+
+            MergeStatus.MERGED ->
+                MergeOutcome.Merged(mergeResult.newHead.name)
+
+            else -> {
+                resetHard(preMergeHead)
+                throw GitAccessException(
+                    ProtocolError.Internal("неожиданный исход мержа", mergeResult.mergeStatus.name),
+                )
+            }
+        }
+    }
+
+    /** HEAD ветки задачи как объект коммита. */
+    private fun taskBranchHead(taskBranch: String): ObjectId {
+        val ref = repository.exactRef(Constants.R_HEADS + taskBranch)
+            ?: throw GitAccessException(ProtocolError.Internal("ветка $taskBranch исчезла перед мержем", null))
+        return ref.objectId
+    }
+
+    /** Текущий HEAD как объект коммита. */
+    private fun resolveHead(): ObjectId? = runCatching {
+        repository.resolve(Constants.HEAD)
+    }.getOrNull()
+
+    /** Откат к пред-мержевому HEAD: `MergeCommand.abort()` в JGit 6.10 отсутствует. */
+    private fun resetHard(preMergeHead: ObjectId) {
+        git.reset().setMode(ResetType.HARD).setRef(preMergeHead.name).call()
     }
 }
 

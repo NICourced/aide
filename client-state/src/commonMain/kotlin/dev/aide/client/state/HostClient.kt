@@ -7,6 +7,7 @@ import dev.aide.domain.AutonomyMode
 import dev.aide.domain.ChangePacket
 import dev.aide.domain.Cost
 import dev.aide.domain.ModelSecretStatus
+import dev.aide.domain.PacketId
 import dev.aide.domain.PlanDecision
 import dev.aide.domain.ProviderCatalogEntry
 import dev.aide.domain.RunCommand
@@ -511,5 +512,20 @@ suspend fun HostClient.requestPendingApprovals(): Result<Unit> {
 
         is HostMessage.Failure -> Result.failure(HostCallException(response.error))
         else -> Result.failure(HostCallException(ProtocolError.Internal("Хост не ответил на ожидающие подтверждения")))
+    }
+}
+
+/**
+ * Принимает пакет изменений целиком: мержит ветку задачи в базовую (T-1.20).
+ *
+ * Расширение, а не метод [HostClient]: одиннадцатый метод класса перешагнул бы предел
+ * `TooManyFunctions`, который проект ослаблять не разрешает.
+ */
+suspend fun HostClient.acceptPacket(packetId: PacketId): Result<String> = sessionState.call { workspaceId ->
+    val requestId = requestIds.next()
+    when (val response = connection.request(ClientMessage.AcceptPacket(requestId, workspaceId, packetId))) {
+        is HostMessage.PacketAccepted -> Result.success(response.mergeCommit)
+        is HostMessage.Failure -> Result.failure(HostCallException(response.error))
+        else -> Result.failure(HostCallException(ProtocolError.Internal("Хост не ответил на принятие пакета")))
     }
 }

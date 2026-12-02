@@ -1,5 +1,6 @@
 package dev.aide.host.agent
 
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.Snapshot
 import dev.aide.domain.SnapshotRef
 import dev.aide.host.git.SnapshotRollbackOutcome
@@ -32,7 +33,7 @@ class SnapshotRollbackHandler(
     private val sessions: ClientSessions,
 ) : ClientMessageHandler {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.SnapshotList -> withContext(Dispatchers.IO) {
             handleList(message)
         }

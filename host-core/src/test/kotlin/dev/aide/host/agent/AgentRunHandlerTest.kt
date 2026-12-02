@@ -20,6 +20,7 @@ import dev.aide.agent.ports.WorkspaceRestoreOutcome
 import dev.aide.agent.provider.ModelProvider
 import dev.aide.agent.provider.ModelUnavailableException
 import dev.aide.domain.AgentRun
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.ModelCheckFailure
 import dev.aide.domain.AutonomyMode
 import dev.aide.domain.Cost
@@ -81,6 +82,7 @@ class AgentRunHandlerTest {
 
             val response = handler.handle(
                 ClientMessage.SetPacketGroup(requestId, taskId, "  Авторизация  "),
+                ClientPlatform.UNKNOWN,
             )
 
             assertEquals(HostMessage.PacketGroupSet(requestId, taskId), response)
@@ -96,6 +98,7 @@ class AgentRunHandlerTest {
 
             val response = handler.handle(
                 ClientMessage.SetPacketGroup(requestId, taskId, null),
+                ClientPlatform.UNKNOWN,
             )
 
             assertEquals(HostMessage.PacketGroupSet(requestId, taskId), response)
@@ -108,6 +111,7 @@ class AgentRunHandlerTest {
         runBlocking {
             val response = handler.handle(
                 ClientMessage.SetPacketGroup(requestId, TaskId("missing"), "Группа"),
+                ClientPlatform.UNKNOWN,
             )
 
             val failure = assertIs<HostMessage.Failure>(response)
@@ -123,6 +127,7 @@ class AgentRunHandlerTest {
 
             val response = handler.handle(
                 ClientMessage.SetPacketGroup(requestId, taskId, "   "),
+                ClientPlatform.UNKNOWN,
             )
 
             val failure = assertIs<HostMessage.Failure>(response)
@@ -138,7 +143,7 @@ class AgentRunHandlerTest {
             store.tasks.save(task)
             store.packetGroupOverrides.upsert(taskId, "Сетевой слой")
 
-            val response = handler.handle(ClientMessage.AgentStatus(requestId))
+            val response = handler.handle(ClientMessage.AgentStatus(requestId), ClientPlatform.UNKNOWN)
 
             val snapshot = assertIs<HostMessage.AgentSnapshot>(response)
             assertEquals(mapOf(taskId.value to "Сетевой слой"), snapshot.groupOverrides)

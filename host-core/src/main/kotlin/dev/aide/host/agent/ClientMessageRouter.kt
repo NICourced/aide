@@ -1,5 +1,6 @@
 package dev.aide.host.agent
 
+import dev.aide.domain.ClientPlatform
 import dev.aide.host.server.ClientMessageHandler
 import dev.aide.protocol.ClientMessage
 import dev.aide.protocol.HostMessage
@@ -22,22 +23,22 @@ class ClientMessageRouter(
     private val snapshots: ClientMessageHandler,
 ) : ClientMessageHandler {
 
-    override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+    override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
         is ClientMessage.PostTask, is ClientMessage.AgentStatus, is ClientMessage.RunControl,
-        is ClientMessage.PlanDecision, is ClientMessage.SetPacketGroup -> agent.handle(message)
+        is ClientMessage.PlanDecision, is ClientMessage.SetPacketGroup -> agent.handle(message, platform)
 
-        is ClientMessage.ApprovalAnswer, is ClientMessage.PendingApprovals -> approvals.handle(message)
+        is ClientMessage.ApprovalAnswer, is ClientMessage.PendingApprovals -> approvals.handle(message, platform)
 
         is ClientMessage.AgentConfigRequest, is ClientMessage.SaveAgentConfig, is ClientMessage.CheckModel,
         is ClientMessage.SetModelSecret, is ClientMessage.DeleteModelSecret, is ClientMessage.ModelSecrets ->
-            modelSettings.handle(message)
+            modelSettings.handle(message, platform)
 
-        is ClientMessage.ToolCalls, is ClientMessage.ToolCallDetail -> toolLog.handle(message)
+        is ClientMessage.ToolCalls, is ClientMessage.ToolCallDetail -> toolLog.handle(message, platform)
 
         is ClientMessage.SnapshotList, is ClientMessage.SnapshotPreviewRequest,
-        is ClientMessage.SnapshotRevert -> snapshots.handle(message)
+        is ClientMessage.SnapshotRevert -> snapshots.handle(message, platform)
 
-        else -> stageZero.handle(message)
+        else -> stageZero.handle(message, platform)
     }
 
     /**
@@ -49,12 +50,12 @@ class ClientMessageRouter(
         private val secrets: ClientMessageHandler,
     ) : ClientMessageHandler {
 
-        override suspend fun handle(message: ClientMessage): HostMessage = when (message) {
+        override suspend fun handle(message: ClientMessage, platform: ClientPlatform): HostMessage = when (message) {
             is ClientMessage.AgentConfigRequest, is ClientMessage.SaveAgentConfig, is ClientMessage.CheckModel ->
-                config.handle(message)
+                config.handle(message, platform)
 
             is ClientMessage.SetModelSecret, is ClientMessage.DeleteModelSecret, is ClientMessage.ModelSecrets ->
-                secrets.handle(message)
+                secrets.handle(message, platform)
 
             else -> error("ModelSettingsHandler получил сообщение другого вида")
         }

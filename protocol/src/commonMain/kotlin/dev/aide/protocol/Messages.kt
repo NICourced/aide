@@ -5,6 +5,7 @@ import dev.aide.domain.AgentRun
 import dev.aide.domain.ApprovalDecision
 import dev.aide.domain.AutonomyMode
 import dev.aide.domain.ChangePacket
+import dev.aide.domain.ClientPlatform
 import dev.aide.domain.ModelCheckFailure
 import dev.aide.domain.ModelSecretStatus
 import dev.aide.domain.PacketId
@@ -63,6 +64,12 @@ sealed interface ClientMessage {
         val clientVersion: ProtocolVersion,
         /** Последний полученный номер события; 0 при первом подключении. */
         val lastEventSeq: Long = 0,
+        /**
+         * Платформа клиента; нужна для продуктовых метрик решений ревью (§ 2.3).
+         *
+         * Поле аддитивное: старые клиенты не передают его и получают UNKNOWN.
+         */
+        val platform: ClientPlatform = ClientPlatform.UNKNOWN,
     ) : ClientMessage
 
     /** Открыть репозиторий по пути. */
@@ -416,6 +423,23 @@ sealed interface ClientMessage {
         /** Новая группа или null для снятия переопределения. */
         val group: String?,
     ) : ClientMessage, RequestIdCarrier
+
+    /**
+     * Принять пакет изменений целиком как мерж ветки задачи (T-1.20).
+     *
+     * Платформа клиента берётся из сессии, а не из сообщения: решение ревью записывается
+     * в журнал аудита вместе с платформой (§ 2.3).
+     */
+    @Serializable
+    @SerialName("acceptPacket")
+    data class AcceptPacket(
+        /** Идентификатор запроса. */
+        override val requestId: RequestId,
+        /** Открытый воркспейс, в котором лежит пакет. */
+        val workspaceId: WorkspaceId,
+        /** Пакет, который принимается. */
+        val packetId: PacketId,
+    ) : ClientMessage, RequestIdCarrier
 }
 
 /** Сообщение хоста клиенту. */
@@ -744,5 +768,22 @@ sealed interface HostMessage {
         override val requestId: RequestId,
         /** Задача, чьё переопределение изменилось. */
         val taskId: TaskId,
+    ) : HostMessage, RequestIdCarrier
+
+    /**
+     * Пакет принят как мерж ветки задачи (T-1.20).
+     *
+     * [mergeCommit] — полный хеш созданного merge-коммита; при [AlreadyUpToDate]
+     * он совпадает с текущим HEAD базовой ветки.
+     */
+    @Serializable
+    @SerialName("packetAccepted")
+    data class PacketAccepted(
+        /** Идентификатор запроса. */
+        override val requestId: RequestId,
+        /** Принятый пакет. */
+        val packetId: PacketId,
+        /** Полный хеш результирующего коммита. */
+        val mergeCommit: String,
     ) : HostMessage, RequestIdCarrier
 }

@@ -43,7 +43,7 @@ class ReconnectTest {
     /** Сколько раз обработчик реально выполнил запрос файла: по нему видна идемпотентность. */
     private val fileContentCalls = AtomicInteger(0)
 
-    private val handler = ClientMessageHandler { message ->
+    private val handler = ClientMessageHandler { message, _ ->
         when (message) {
             is ClientMessage.OpenWorkspace -> HostMessage.WorkspaceOpened(message.requestId, workspaceId)
 

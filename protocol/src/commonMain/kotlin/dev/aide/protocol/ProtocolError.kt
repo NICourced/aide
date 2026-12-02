@@ -125,6 +125,19 @@ sealed interface ProtocolError {
         val lineCount: Int,
     ) : ProtocolError
 
+    /**
+     * Мерж ветки задачи в базовую привёл к конфликту (T-1.20, FR-INBOX-11).
+     *
+     * Отдельный вариант, а не [Internal]: конфликт — ожидаемый исход, который UI
+     * показывает в инбоксе со списком файлов, а не как сбой хоста.
+     */
+    @Serializable
+    @SerialName("mergeConflict")
+    data class MergeConflict(
+        /** Конфликтующие пути, отсортированные по алфавиту. */
+        val paths: List<String>,
+    ) : ProtocolError
+
     /** Внутренняя ошибка хоста. */
     @Serializable
     @SerialName("internal")
