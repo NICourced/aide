@@ -11,26 +11,48 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.runComposeUiTest
 import dev.aide.client.state.AppStateStore
 import dev.aide.client.state.ConnectionState
+import dev.aide.client.state.HostCallException
 import dev.aide.client.state.HostConnection
+import dev.aide.client.state.HostSession
 import dev.aide.client.state.ScreenState
+import dev.aide.client.state.SnapshotRollbackStore
+import dev.aide.client.state.ToolCallLogStore
 import dev.aide.client.state.settings.KeyValueStore
 import dev.aide.client.state.settings.SettingsStore
 import dev.aide.domain.AutonomyMode
+import dev.aide.domain.ChangePacket
+import dev.aide.domain.ChangeSource
+import dev.aide.domain.FileChange
 import dev.aide.domain.FileChangeKind
+import dev.aide.domain.Hunk
+import dev.aide.domain.HunkId
+import dev.aide.domain.HunkKind
+import dev.aide.domain.HunkLine
+import dev.aide.domain.LineKind
+import dev.aide.domain.PacketId
+import dev.aide.domain.PacketStatus
+import dev.aide.domain.RiskLevel
+import dev.aide.domain.RunCommand
+import dev.aide.domain.RunId
 import dev.aide.domain.Snapshot
 import dev.aide.domain.SnapshotFileChange
 import dev.aide.domain.SnapshotPreview
 import dev.aide.domain.SnapshotRef
 import dev.aide.domain.SnapshotTrigger
 import dev.aide.domain.TaskId
+import dev.aide.domain.TestState
+import dev.aide.domain.TestStatus
 import dev.aide.protocol.ClientMessage
 import dev.aide.protocol.FileTreePayload
+import dev.aide.protocol.HostEvent
 import dev.aide.protocol.HostMessage
 import dev.aide.protocol.HostMode
 import dev.aide.protocol.HostStatePayload
 import dev.aide.protocol.ProtocolError
 import dev.aide.protocol.RequestId
 import dev.aide.protocol.SessionId
+import dev.aide.protocol.ToolCallCursor
+import dev.aide.protocol.ToolCallScope
 import dev.aide.protocol.WorkspaceId
 import dev.aide.protocol.requestIdOrNull
 import java.util.concurrent.CopyOnWriteArrayList
@@ -42,11 +64,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.datetime.Clock
+import kotlinx.datetime.Instant
 
 /** Навигация и режим постановки задачи на уровне всего App. */
 @OptIn(ExperimentalTestApi::class)
@@ -188,13 +215,143 @@ class AppNavigationTest {
             }
         }
 
+    @Test
+    fun `старт с непроверенным пакетом открывает инбокс`() = runComposeUiTest {
+        val connection = StubConnection().apply {
+            openWorkspaceOnRequest = true
+            agentPackets = listOf(samplePacket(id = "p1", title = "Пакет"))
+        }
+        val settings = SettingsStore(InMemoryKeyValueStore()).apply {
+            repositoryPath = "/tmp/test-repo"
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            setContent { App(connection = connection, settings = settings, scope = scope) }
+
+            waitForAgentStatus(connection)
+            waitForIdle()
+
+            onNodeWithTag("inbox-list").assertIsDisplayed()
+            onNodeWithTag("packet-card-p1").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `старт без пакетов оставляет репозиторий`() = runComposeUiTest {
+        val connection = StubConnection().apply { openWorkspaceOnRequest = true }
+        val settings = SettingsStore(InMemoryKeyValueStore()).apply {
+            repositoryPath = "/tmp/test-repo"
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            setContent { App(connection = connection, settings = settings, scope = scope) }
+
+            waitForAgentStatus(connection)
+            waitForIdle()
+
+            onNodeWithTag("inbox-list").assertDoesNotExist()
+            onNodeWithText("Файлы").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `приход пакета после ручной навигации не меняет экран`() = runComposeUiTest {
+        val connection = StubConnection().apply { openWorkspaceOnRequest = true }
+        val settings = SettingsStore(InMemoryKeyValueStore()).apply {
+            repositoryPath = "/tmp/test-repo"
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            setContent { App(connection = connection, settings = settings, scope = scope) }
+
+            waitForAgentStatus(connection)
+            waitForIdle()
+
+            onNodeWithText("Агент").performClick()
+            waitForIdle()
+
+            connection.emitPacket(samplePacket(id = "p-late", title = "Поздний пакет"))
+            waitForIdle()
+
+            onNodeWithTag("inbox-list").assertDoesNotExist()
+            onNodeWithTag("post-task").assertExists()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `тап по карточке открывает diff с именем файла пакета`() = runComposeUiTest {
+        val connection = StubConnection().apply {
+            openWorkspaceOnRequest = true
+            agentPackets = listOf(samplePacket(id = "p1", title = "Пакет", path = "src/Auth.kt"))
+        }
+        val settings = SettingsStore(InMemoryKeyValueStore()).apply {
+            repositoryPath = "/tmp/test-repo"
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            setContent { App(connection = connection, settings = settings, scope = scope) }
+
+            waitForAgentStatus(connection)
+            waitForIdle()
+
+            onNodeWithTag("packet-card-p1").performClick()
+            waitForIdle()
+
+            onNodeWithTag("packet-diff").assertIsDisplayed()
+            onNodeWithTag("packet-diff-file-src/Auth.kt").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `кнопка Изменения открывает инбокс`() = runComposeUiTest {
+        val connection = StubConnection().apply { openWorkspaceOnRequest = true }
+        val settings = SettingsStore(InMemoryKeyValueStore()).apply {
+            repositoryPath = "/tmp/test-repo"
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            setContent { App(connection = connection, settings = settings, scope = scope) }
+
+            waitForAgentStatus(connection)
+            waitForIdle()
+
+            onNodeWithText("Изменения").performClick()
+            waitForIdle()
+
+            onNodeWithTag("inbox-empty").assertIsDisplayed()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    /** Ждёт, пока хост не ответит на `AgentStatus`, с реальным таймаутом вне UI-потока.
+     *
+     * `waitUntil` из Compose UI test не гарантирует отработку таймаута, если UI-поток занят
+     * ожиданием suspend-вызова; polling с `withTimeout` падает за фиксированное время.
+     */
+    private fun waitForAgentStatus(connection: StubConnection) {
+        runBlocking {
+            withTimeout(3000) {
+                while (!connection.agentStatusRequested.get()) delay(10)
+            }
+        }
+    }
+
     /** Соединение-заглушка: отвечает на минимум, нужный экрану агента. */
     private class StubConnection : HostConnection {
 
         private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Idle)
         override val state: StateFlow<ConnectionState> = _state
 
-        private val _events = MutableSharedFlow<HostMessage>()
+        private val _events = MutableSharedFlow<HostMessage>(extraBufferCapacity = 64)
         override val events: SharedFlow<HostMessage> = _events
 
         val postedModes = CopyOnWriteArrayList<AutonomyMode>()
@@ -202,7 +359,9 @@ class AppNavigationTest {
         val workspaceOpened = AtomicBoolean(false)
         val snapshotListRequested = AtomicBoolean(false)
         val snapshotPreviewRequested = AtomicBoolean(false)
+        val agentStatusRequested = AtomicBoolean(false)
         var openWorkspaceOnRequest = false
+        var agentPackets: List<ChangePacket> = emptyList()
 
         override fun start() {
             _state.value = ConnectionState.Connected(sessionId = SessionId("test"), reconnected = false)
@@ -211,7 +370,10 @@ class AppNavigationTest {
         override suspend fun stop() = Unit
 
         override suspend fun request(message: ClientMessage, timeoutMillis: Long): HostMessage = when (message) {
-            is ClientMessage.AgentStatus -> HostMessage.AgentSnapshot(message.requestId, emptyList(), emptyList())
+            is ClientMessage.AgentStatus -> {
+                agentStatusRequested.set(true)
+                HostMessage.AgentSnapshot(message.requestId, emptyList(), emptyList(), agentPackets)
+            }
             is ClientMessage.PostTask -> {
                 postedModes += message.mode
                 postedThresholds += message.safeVolumeThresholdLines
@@ -268,6 +430,10 @@ class AppNavigationTest {
             else -> failure(message)
         }
 
+        fun emitPacket(packet: ChangePacket) {
+            _events.tryEmit(HostMessage.Event(HostEvent.ChangePacketRecorded(packet)))
+        }
+
         private fun failure(message: ClientMessage): HostMessage = HostMessage.Failure(
             message.requestIdOrNull ?: RequestId("test"),
             ProtocolError.Internal("нет ответа в тесте"),
@@ -311,3 +477,41 @@ class AppNavigationTest {
         }
     }
 }
+
+private fun samplePacket(
+    id: String,
+    title: String,
+    path: String = "src/$id.kt",
+): ChangePacket = ChangePacket(
+    id = PacketId(id),
+    taskId = TaskId("task-$id"),
+    revision = 1,
+    title = title,
+    summary = "",
+    files = listOf(
+        FileChange(
+            path = path,
+            changeKind = FileChangeKind.MODIFIED,
+            hunks = listOf(
+                Hunk(
+                    id = HunkId("h-$id"),
+                    filePath = path,
+                    startLine = 1,
+                    kind = HunkKind.REPLACE,
+                    risk = RiskLevel.NORMAL,
+                    lines = listOf(
+                        HunkLine(kind = LineKind.CONTEXT, oldNumber = 1, newNumber = 1, text = "context"),
+                    ),
+                ),
+            ),
+            addedLines = 0,
+            removedLines = 0,
+        ),
+    ),
+    risk = RiskLevel.NORMAL,
+    tests = TestStatus(state = TestState.NOT_RUN),
+    source = ChangeSource.AGENT,
+    status = PacketStatus.AWAITING_REVIEW,
+    branch = "ai/task-$id",
+    createdAt = Instant.fromEpochSeconds(1),
+)

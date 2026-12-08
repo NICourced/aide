@@ -15,6 +15,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -40,7 +41,12 @@ import dev.aide.client.ui.screens.RepoScreen
 import dev.aide.client.ui.screens.SettingsScreen
 import dev.aide.client.ui.screens.SnapshotRollbackActions
 import dev.aide.client.ui.screens.SnapshotRollbackBottomSheet
+import dev.aide.client.ui.screens.AppDestinationState
+import dev.aide.client.ui.screens.Destinations
+import dev.aide.client.ui.screens.InboxDestination
+import dev.aide.client.ui.screens.PacketDiffDestination
 import dev.aide.client.ui.screens.ToolApprovalDialog
+import dev.aide.client.ui.screens.unreviewed
 import dev.aide.client.ui.strings.Strings
 import dev.aide.client.ui.strings.incompatibleMessage
 import dev.aide.client.ui.strings.stateMessageText
@@ -60,10 +66,6 @@ import dev.aide.protocol.WorkspaceId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** Куда приложение может перейти. Один экран — одна задача (FR-LAYOUT-5). */
-private enum class Destination { REPOSITORY, AGENT, CALL_LOG, SETTINGS }
-
-
 @Composable
 fun App(
     connection: HostConnection,
@@ -80,6 +82,9 @@ fun App(
     // Без сохранённого пути остаётся начальное состояние «репозиторий не выбран».
     LaunchedEffect(Unit) {
         client.start()
+        // Пакеты приходят только со снапшотом агента; без запроса инбокс остался бы пустым
+        // до первого ручного открытия экрана агента (T-1.28).
+        client.agentStatus()
         if (!initialRepositoryPath.isNullOrBlank()) openRepository(client, state, initialRepositoryPath)
     }
 
@@ -106,62 +111,44 @@ fun App(
     // Прогоны живут в сессии клиента: состояние приходит событием и запросом (T-1.1).
     val session by client.session.collectAsState()
 
-    var destination by remember { mutableStateOf(Destination.REPOSITORY) }
+    var destination by remember { mutableStateOf<Destination>(Destination.Repository) }
+    var userNavigated by rememberSaveable { mutableStateOf(false) }
+    var autoOpenedInbox by rememberSaveable { mutableStateOf(false) }
+
+    // Одноразовый автопереход в инбокс (FR-INBOX-1): срабатывает максимум раз за запуск
+    // и только пока пользователь не переключался вручную. Пакеты приходят асинхронно,
+    // поэтому начальным значением destination сделать инбокс нельзя.
+    LaunchedEffect(session.packets) {
+        if (!userNavigated && !autoOpenedInbox && unreviewed(session.packets).isNotEmpty()) {
+            destination = Destination.Inbox
+            autoOpenedInbox = true
+        }
+    }
+
+    fun navigateTo(next: Destination) {
+        userNavigated = true
+        destination = next
+    }
 
     val pendingApproval by state.pendingApproval.collectAsState()
     AideTheme(preference = settings.theme) {
         Surface(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Header(hostState?.branch, connectionState)
-                NavigationBar { destination = it }
-
-                when (destination) {
-                    Destination.AGENT -> AgentDestination(
+                NavigationBar(onDestination = { navigateTo(it) })
+                Destinations(
+                    destination = destination,
+                    navigateTo = ::navigateTo,
+                    state = AppDestinationState(
                         session = session,
                         client = client,
                         settings = settings,
-                        state = state,
-                        onOpenLog = { destination = Destination.CALL_LOG },
-                    )
-
-                    Destination.CALL_LOG -> CallLogDestination(
-                        state = state,
-                        client = client,
-                        session = session,
+                        store = state,
+                        tree = tree,
+                        file = file,
                         scope = coroutineScope,
-                        onBack = { destination = Destination.AGENT },
-                    )
-
-                    Destination.SETTINGS -> SettingsDestination(
-                        settings = settings,
-                        session = session,
-                        client = client,
-                        scope = coroutineScope,
-                        onOpenRepository = { path ->
-                            // Открытие пути уводит на экран репозитория: иначе нажатие
-                            // «Открыть» выглядит не сделавшим ничего — дерево показывается
-                            // на другом экране, а пользователь остаётся в настройках.
-                            if (path.isNotBlank()) destination = Destination.REPOSITORY
-                            coroutineScope.launch { openRepository(client, state, path) }
-                        },
-                    )
-
-                    Destination.REPOSITORY -> RepoScreen(
-                        treeState = tree,
-                        fileState = file,
-                        onFileClick = { path ->
-                            state.selectFile(path)
-                            coroutineScope.launch { loadFile(client, state, path) }
-                        },
-                        onRetry = {
-                            coroutineScope.launch { openRepository(client, state, settings.repositoryPath.orEmpty()) }
-                        },
-                        onBack = {
-                            state.selectFile(null)
-                            client.closeFile()
-                        },
-                    )
-                }
+                    ),
+                )
             }
 
             pendingApproval?.let { request ->
@@ -184,7 +171,7 @@ fun App(
  * задачи показываются одинаково: оба означают, что хост не ответил.
  */
 @Composable
-private fun AgentDestination(
+internal fun AgentDestination(
     session: HostSession,
     client: HostClient,
     settings: SettingsStore,
@@ -364,7 +351,7 @@ private suspend fun loadToolCallDetail(state: AppStateStore, client: HostClient,
  * только действия.
  */
 @Composable
-private fun SettingsDestination(
+internal fun SettingsDestination(
     settings: SettingsStore,
     session: HostSession,
     client: HostClient,
@@ -431,7 +418,7 @@ private fun Header(branch: String?, connectionState: ConnectionState) {
 }
 
 /** Открывает репозиторий: переводит дерево в загрузку, открывает воркспейс и запрашивает дерево и состояние хоста. */
-private suspend fun openRepository(client: HostClient, state: AppStateStore, path: String) {
+internal suspend fun openRepository(client: HostClient, state: AppStateStore, path: String) {
     if (path.isBlank()) return
     state.onTreeLoading()
 
@@ -451,7 +438,7 @@ private suspend fun openRepository(client: HostClient, state: AppStateStore, pat
 }
 
 /** Читает файл: успех доходит до состояния через сессию клиента, здесь — только ошибка. */
-private suspend fun loadFile(client: HostClient, state: AppStateStore, path: String) {
+internal suspend fun loadFile(client: HostClient, state: AppStateStore, path: String) {
     client.fileContent(path).onFailure { error ->
         val protocolError = (error as? HostCallException)?.error
         if (protocolError != null) state.onFileFailed(protocolError)
@@ -509,13 +496,16 @@ private fun NavigationBar(
     onDestination: (Destination) -> Unit,
 ) {
     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Button(onClick = { onDestination(Destination.REPOSITORY) }) {
+        Button(onClick = { onDestination(Destination.Repository) }) {
             Text(Strings.text(Strings.repoTreeTitle))
         }
-        Button(onClick = { onDestination(Destination.AGENT) }) {
+        Button(onClick = { onDestination(Destination.Agent) }) {
             Text(Strings.text(Strings.agentTitle))
         }
-        Button(onClick = { onDestination(Destination.SETTINGS) }) {
+        Button(onClick = { onDestination(Destination.Inbox) }) {
+            Text(Strings.text(Strings.inboxTitle))
+        }
+        Button(onClick = { onDestination(Destination.Settings) }) {
             Text(Strings.text(Strings.actionSettings))
         }
     }

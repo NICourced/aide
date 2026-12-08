@@ -4,6 +4,12 @@ import androidx.compose.runtime.Composable
 import dev.aide.client.ui.resources.Res
 import dev.aide.client.ui.resources.action_back
 import dev.aide.client.ui.resources.action_settings
+import dev.aide.client.ui.resources.inbox_empty
+import dev.aide.client.ui.resources.inbox_title
+import dev.aide.client.ui.resources.packet_status_accepted
+import dev.aide.client.ui.resources.packet_status_awaiting_review
+import dev.aide.client.ui.resources.packet_status_in_progress
+import dev.aide.client.ui.resources.packet_status_rejected
 import dev.aide.client.ui.resources.agent_open_log
 import dev.aide.client.ui.resources.agent_open_snapshots
 import dev.aide.client.ui.resources.agent_pause_run
@@ -266,6 +272,13 @@ object Strings {
 
     val actionBack: StringResource = Res.string.action_back
     val actionSettings: StringResource = Res.string.action_settings
+
+    val inboxTitle: StringResource = Res.string.inbox_title
+    val inboxEmpty: StringResource = Res.string.inbox_empty
+    val packetStatusAwaitingReview: StringResource = Res.string.packet_status_awaiting_review
+    val packetStatusInProgress: StringResource = Res.string.packet_status_in_progress
+    val packetStatusAccepted: StringResource = Res.string.packet_status_accepted
+    val packetStatusRejected: StringResource = Res.string.packet_status_rejected
 
     val agentTitle: StringResource = Res.string.agent_title
     val agentTaskHint: StringResource = Res.string.agent_task_hint

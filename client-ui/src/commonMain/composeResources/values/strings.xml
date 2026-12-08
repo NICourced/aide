@@ -29,6 +29,12 @@
 
     <string name="action_back">Назад</string>
     <string name="action_settings">Настройки</string>
+    <string name="inbox_title">Изменения</string>
+    <string name="inbox_empty">Нет пакетов, ожидающих ревью</string>
+    <string name="packet_status_awaiting_review">ожидает ревью</string>
+    <string name="packet_status_in_progress">в работе</string>
+    <string name="packet_status_accepted">принят</string>
+    <string name="packet_status_rejected">отклонён</string>
 
     <string name="agent_title">Агент</string>
     <string name="agent_task_hint">Опишите задачу</string>

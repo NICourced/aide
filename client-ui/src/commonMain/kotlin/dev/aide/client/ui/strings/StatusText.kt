@@ -1,6 +1,7 @@
 package dev.aide.client.ui.strings
 
 import dev.aide.domain.ModelFailureCode
+import dev.aide.domain.PacketStatus
 import dev.aide.domain.RunState
 import dev.aide.domain.StepStatus
 import dev.aide.domain.TaskStatus
@@ -173,3 +174,16 @@ private const val MILLIS_PER_SECOND: Long = 1_000
 private const val SECONDS_PER_MINUTE: Long = 60
 private const val MINUTES_PER_HOUR: Long = 60
 private const val SECONDS_PER_HOUR: Long = SECONDS_PER_MINUTE * MINUTES_PER_HOUR
+
+/**
+ * Текст статуса пакета из ресурсов (T-1.28, NFR-13).
+ *
+ * Карточка инбокса показывает статус пакета словами, а не именем перечисления.
+ * Функция обязана покрыть все значения [PacketStatus].
+ */
+fun packetStatusResource(status: PacketStatus): StringResource = when (status) {
+    PacketStatus.AWAITING_REVIEW -> Strings.packetStatusAwaitingReview
+    PacketStatus.IN_PROGRESS -> Strings.packetStatusInProgress
+    PacketStatus.ACCEPTED -> Strings.packetStatusAccepted
+    PacketStatus.REJECTED -> Strings.packetStatusRejected
+}
